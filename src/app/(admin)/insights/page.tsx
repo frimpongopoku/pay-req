@@ -286,7 +286,7 @@ export default async function InsightsPage({ searchParams }: { searchParams: Pro
                   <span className="muted" style={{ fontVariantNumeric: 'tabular-nums' }}>{orgCurrency} {a.spend.toLocaleString()}</span>
                 </div>
                 <div style={{ height: 10, background: 'rgba(15,23,42,0.05)', borderRadius: 4, overflow: 'hidden' }}>
-                  <div style={{ width: Math.round(a.spend / maxSpend * 100) + '%', height: '100%', background: 'linear-gradient(90deg,var(--brand),var(--brand-2))', borderRadius: 4 }} />
+                  <div style={{ width: Math.round(a.spend / maxSpend * 100) + '%', height: '100%', background: 'var(--brand)', borderRadius: 4 }} />
                 </div>
               </div>
             ))}

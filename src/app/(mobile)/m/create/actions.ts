@@ -56,6 +56,10 @@ export async function submitRequest(formData: FormData) {
     priority,
   });
 
+  await db.addRequestEvent({
+    orgId: user.orgId, requestId: request.id, kind: 'created', status: 'SUBMITTED',
+    who: user.name, whoUid: user.id, body: '',
+  });
   await db.addActivity(user.orgId, {
     who: user.name,
     what: `submitted a new request — ${title}`,
@@ -83,5 +87,5 @@ export async function submitRequest(formData: FormData) {
     payeeDetails,
   });
 
-  redirect('/m/requests');
+  redirect(`/m/requests/${request.id}?new=1`);
 }

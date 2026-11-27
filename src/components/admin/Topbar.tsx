@@ -1,57 +1,42 @@
 'use client';
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { signOut } from 'firebase/auth';
-import { getFirebaseAuth } from '@/lib/firebase-client';
 import { I } from '@/components/ui/icons';
 
-function getCrumbMap(orgName: string): Record<string, string[]> {
-  return {
-    '/dashboard': [orgName, 'Dashboard'],
-    '/requests': [orgName, 'Requests'],
-    '/assets': [orgName, 'Assets'],
-    '/users': [orgName, 'People'],
-    '/insights': [orgName, 'Insights'],
-    '/settings/slack': [orgName, 'Settings', 'Slack'],
-    '/settings/org': [orgName, 'Settings', 'Organization'],
-  };
-}
+const LABELS: Record<string, string> = {
+  dashboard: 'Home', requests: 'Requests', assets: 'Assets', users: 'People',
+  insights: 'Insights', settings: 'Settings', slack: 'Slack', org: 'Organization', new: 'New request',
+};
 
-function getCrumbs(pathname: string, orgName: string): string[] {
-  if (pathname.startsWith('/requests/')) {
-    const id = pathname.split('/')[2];
-    return [orgName, 'Requests', id];
-  }
-  return getCrumbMap(orgName)[pathname] ?? ['PayReq'];
-}
-
-export function Topbar({ userName, orgName }: { userName?: string; orgName: string }) {
+export function Topbar({ orgName }: { orgName: string }) {
   const pathname = usePathname();
-  const crumbs = getCrumbs(pathname, orgName);
-
-  async function handleSignOut() {
-    await signOut(getFirebaseAuth());
-    await fetch('/api/auth/logout', { method: 'POST' });
-    window.location.href = '/auth/signin';
-  }
+  const parts = pathname.split('/').filter(Boolean);
+  const crumbs = parts.map((p, i) => ({
+    label: LABELS[p] ?? decodeURIComponent(p),
+    href: i < parts.length - 1 && p !== 'settings' ? '/' + parts.slice(0, i + 1).join('/') : null,
+    mono: /^REQ-/i.test(p),
+  }));
+  const showNew = !pathname.startsWith('/requests/new');
 
   return (
-    <div className="topbar">
-      <div className="crumbs">
+    <header className="topbar">
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <span className="sr-only">{orgName}</span>
         {crumbs.map((c, i) => (
-          <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {i > 0 && <span className="sep">/</span>}
-            <span className={i === crumbs.length - 1 ? 'now' : ''}>{c}</span>
+          <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            {i > 0 && <span className="sep" aria-hidden="true">{I.chevR}</span>}
+            {c.href
+              ? <Link href={c.href}>{c.label}</Link>
+              : <span className={'now' + (c.mono ? ' mono' : '')} aria-current="page">{c.label}</span>}
           </span>
         ))}
-      </div>
+      </nav>
       <div className="spacer" />
-      <span className="small muted" style={{ whiteSpace: 'nowrap', fontSize: 11, opacity: 0.6 }}>
-        v{process.env.NEXT_PUBLIC_APP_VERSION ?? '—'}
-      </span>
-      {userName && <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{userName}</span>}
-      <button className="btn ghost" onClick={handleSignOut} title="Sign out">{I.x}Sign out</button>
-      {/* Notifications — not yet implemented
-      <button className="btn ghost" title="Notifications" style={{ padding: 7 }}>{I.bell}</button> */}
-    </div>
+      {showNew && (
+        <Link href="/requests/new" className="btn primary sm">
+          {I.plus}New request<span className="kbd" aria-hidden="true">C</span>
+        </Link>
+      )}
+    </header>
   );
 }

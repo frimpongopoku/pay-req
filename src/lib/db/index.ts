@@ -35,4 +35,7 @@ export type {
   AssetStatus,
   SlackEvents,
   PayeeDetails,
+  Receipt,
+  RequestEvent,
+  RequestEventKind,
 } from './types';

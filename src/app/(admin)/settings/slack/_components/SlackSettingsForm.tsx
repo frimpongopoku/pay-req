@@ -12,7 +12,7 @@ const DEFAULT_EVENTS: SlackEvents = {
 
 const EVENT_META = [
   { key: 'new_request'        as keyof SlackEvents, label: 'New request',        desc: 'When an employee submits a request' },
-  { key: 'status_change'      as keyof SlackEvents, label: 'Status changes',     desc: 'Approval, denial, payment, completion' },
+  { key: 'status_change'      as keyof SlackEvents, label: 'Status changes',     desc: 'Approvals, denials, payments, comments and reminders' },
   { key: 'receipt_submission' as keyof SlackEvents, label: 'Receipt submission', desc: 'When receipts are uploaded to a paid request' },
 ];
 

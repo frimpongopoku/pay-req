@@ -39,3 +39,9 @@ Postgres-first multi-tenant app is running locally and build-clean. Core admin +
 - Organization settings page is mostly static UI.
 - `/m/updates` remains placeholder.
 - Consider full Firebase-to-Postgres auth profile ownership later if desired.
+
+## v0.6.0 revamp (Nov 27, 2026)
+- Revamp done in code, built from the mockups at claude.ai/artifact/HXVqiYt1ykZW8uj7JqcKnx. Skipped on purpose (the user said no): approval rules/2 approvers, asset budgets, MoMo batch payout, OCR of receipt amounts.
+- Production DB needs `npm run db:migrate` (receipts, paid_ref, request_events). Local DB already migrated.
+- Requests created before v0.6.0 have no events, so their stepper falls back to submittedAt and shows 'Not yet' for older steps.
+- See REGISTRY 'v0.6.0 revamp' for file map.

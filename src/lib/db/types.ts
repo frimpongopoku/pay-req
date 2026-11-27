@@ -35,6 +35,29 @@ export interface PayeeDetails {
   reference?: string;
 }
 
+export interface Receipt {
+  url: string;
+  amount: number;
+  label: string;
+  addedAt: string;
+  addedBy: string;
+}
+
+export type RequestEventKind = 'created' | 'status' | 'comment' | 'receipt' | 'reminder' | 'attach';
+
+export interface RequestEvent {
+  id: string;
+  orgId: string;
+  requestId: string;
+  kind: RequestEventKind;
+  who: string;
+  whoUid?: string;
+  body: string;
+  status?: RequestStatus;
+  /** ISO timestamp */
+  ts: string;
+}
+
 export interface Request {
   id: string;
   orgId: string;
@@ -55,6 +78,9 @@ export interface Request {
   priority: Priority;
   additionalDetails?: string;
   excluded?: boolean;
+  receipts?: Receipt[];
+  /** Transaction ID or reference entered when marking paid. */
+  paidRef?: string;
 }
 
 export interface ActivityItem {

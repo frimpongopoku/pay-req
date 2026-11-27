@@ -12,9 +12,9 @@ interface Props {
   currency: string;
 }
 
+// Fixed categorical order (validated palette); colour follows the asset, never its rank.
 const PALETTE = [
-  '#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6',
-  '#0ea5e9', '#f97316', '#14b8a6', '#ec4899', '#84cc16',
+  '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647',
 ];
 
 export function AssetSpendCharts({ months, assetNames, currency }: Props) {

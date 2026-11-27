@@ -1,7 +1,8 @@
+import { byNewest } from '@/lib/format';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { getAdminApp } from '@/lib/firebase-admin';
 import type { IRepository } from '../repository';
-import type { Asset, Request, RequestFilters, ActivityItem, User, Organisation, Invite } from '../types';
+import type { Asset, Request, RequestFilters, ActivityItem, User, Organisation, Invite, RequestEvent } from '../types';
 
 function fs() {
   return getFirestore(getAdminApp());
@@ -57,7 +58,7 @@ export class FirestoreRepository implements IRepository {
     if (filters?.requester) q = q.where('requester', '==', filters.requester);
 
     const snap = await q.get();
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as Request));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as Request)).sort(byNewest);
   }
 
   async getRequest(id: string): Promise<Request | null> {
@@ -163,6 +164,28 @@ export class FirestoreRepository implements IRepository {
       orgId,
       _ts: Timestamp.now(),
     });
+  }
+
+  // ── Request events ──
+  async listRequestEvents(requestId: string): Promise<RequestEvent[]> {
+    const snap = await fs().collection('request_events').where('requestId', '==', requestId).get();
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as RequestEvent)).sort((a, b) => a.ts.localeCompare(b.ts));
+  }
+
+  async listEventsForRequests(requestIds: string[], limit = 40): Promise<RequestEvent[]> {
+    if (!requestIds.length) return [];
+    const all: RequestEvent[] = [];
+    for (let i = 0; i < requestIds.length; i += 30) {
+      const snap = await fs().collection('request_events').where('requestId', 'in', requestIds.slice(i, i + 30)).get();
+      all.push(...snap.docs.map(d => ({ id: d.id, ...d.data() } as RequestEvent)));
+    }
+    return all.sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, limit);
+  }
+
+  async addRequestEvent(data: Omit<RequestEvent, 'id' | 'ts'>): Promise<RequestEvent> {
+    const ts = new Date().toISOString();
+    const ref = await fs().collection('request_events').add({ ...data, ts });
+    return { id: ref.id, ...data, ts };
   }
 
   // ── Invites ───────────────────────────────────────────────────────────────

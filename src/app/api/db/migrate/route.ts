@@ -103,6 +103,24 @@ export async function POST() {
   await sql`ALTER TABLE assets ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'`;
   await sql`ALTER TABLE assets ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}'`;
   await sql`ALTER TABLE requests ADD COLUMN IF NOT EXISTS payee_details JSONB NOT NULL DEFAULT '{}'`;
+  await sql`ALTER TABLE requests ADD COLUMN IF NOT EXISTS excluded BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE assets   ADD COLUMN IF NOT EXISTS excluded BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE requests ADD COLUMN IF NOT EXISTS receipts JSONB NOT NULL DEFAULT '[]'`;
+  await sql`ALTER TABLE requests ADD COLUMN IF NOT EXISTS paid_ref TEXT`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS request_events (
+      id          TEXT PRIMARY KEY,
+      org_id      TEXT NOT NULL,
+      request_id  TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      who         TEXT NOT NULL,
+      who_uid     TEXT,
+      body        TEXT NOT NULL DEFAULT '',
+      status      TEXT,
+      ts          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS request_events_req ON request_events (request_id, ts)`;
 
   await sql.end();
   return NextResponse.json({ ok: true, message: 'All tables created.' });

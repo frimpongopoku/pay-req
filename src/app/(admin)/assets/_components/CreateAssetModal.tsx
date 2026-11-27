@@ -18,7 +18,7 @@ const ASSET_TYPES: {
     value: 'car',
     label: 'Car',
     icon: <Car size={20} strokeWidth={1.75} />,
-    color: '#6366f1',
+    color: '#3E414A',
     fields: [
       { key: 'carNumber', label: 'License Plate', placeholder: 'e.g. GR-1234-20' },
       { key: 'driverName', label: 'Driver Name', placeholder: 'e.g. Kwame Asante' },
@@ -29,7 +29,7 @@ const ASSET_TYPES: {
     value: 'building',
     label: 'Building',
     icon: <Building2 size={20} strokeWidth={1.75} />,
-    color: '#0ea5e9',
+    color: '#3E414A',
     fields: [
       { key: 'address', label: 'Address', placeholder: 'e.g. 12 Ring Road, Accra' },
       { key: 'floorUnit', label: 'Floor / Unit', placeholder: 'e.g. Floor 3, Unit 302' },
@@ -40,7 +40,7 @@ const ASSET_TYPES: {
     value: 'device',
     label: 'Device',
     icon: <Laptop size={20} strokeWidth={1.75} />,
-    color: '#8b5cf6',
+    color: '#3E414A',
     fields: [
       { key: 'serialNumber', label: 'Serial Number', placeholder: 'e.g. SN-A3F9201' },
       { key: 'model', label: 'Model', placeholder: 'e.g. Dell XPS 15' },
@@ -51,7 +51,7 @@ const ASSET_TYPES: {
     value: 'machine',
     label: 'Machine',
     icon: <Cog size={20} strokeWidth={1.75} />,
-    color: '#f59e0b',
+    color: '#3E414A',
     fields: [
       { key: 'serialNumber', label: 'Serial Number', placeholder: 'e.g. MCH-00423' },
       { key: 'operator', label: 'Operator', placeholder: 'e.g. Ama Boateng' },
@@ -62,7 +62,7 @@ const ASSET_TYPES: {
     value: 'other',
     label: 'Other',
     icon: <Package size={20} strokeWidth={1.75} />,
-    color: '#64748b',
+    color: '#3E414A',
     fields: [
       { key: 'description', label: 'Description', placeholder: 'Describe this asset in detail…', textarea: true },
     ],
@@ -126,10 +126,10 @@ export function CreateAssetModal({ managers }: { managers: ManagerOption[] }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
               <div style={{
                 width: 36, height: 36, borderRadius: 10,
-                background: `linear-gradient(135deg, ${typeConfig.color}22, ${typeConfig.color}44)`,
+                background: "var(--surface-3)",
                 border: `1px solid ${typeConfig.color}33`,
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: typeConfig.color, flexShrink: 0, transition: 'all 200ms',
+                color: typeConfig.color, flexShrink: 0, transition: 'color 200ms, border-color 200ms',
               }}>
                 {typeConfig.icon}
               </div>
@@ -268,7 +268,7 @@ export function CreateAssetModal({ managers }: { managers: ManagerOption[] }) {
                       display: 'inline-flex', alignItems: 'center', gap: 4,
                       padding: '2px 8px 2px 9px', borderRadius: 999,
                       background: 'var(--brand-soft)', color: 'var(--brand)',
-                      border: '1px solid rgba(99,102,241,0.2)',
+                      border: '1px solid var(--line-1)',
                       fontSize: 11.5, fontWeight: 500, flexShrink: 0,
                     }}>
                       {t}

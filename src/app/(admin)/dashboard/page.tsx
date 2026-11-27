@@ -3,283 +3,202 @@ import { getDb } from '@/lib/db';
 import { getSessionUser } from '@/lib/session';
 import { getOrgCache } from '@/lib/db/cached';
 import { Avatar } from '@/components/ui/Avatar';
-import { Pill } from '@/components/ui/Pill';
-import { Spark } from '@/components/ui/Spark';
 import { I } from '@/components/ui/icons';
+import { DecisionQueue, type QueueItem } from '@/components/requests/DecisionQueue';
+import { ReceiptsQueue, type ReceiptItem } from '@/components/requests/ReceiptsQueue';
+import {
+  NEEDS_DECISION, money, dueLabel, daysSince, greeting, shortAsset, findLikelyDuplicate, byNewest, relTime,
+} from '@/lib/format';
+import { receiptsTotal } from '@/lib/request-ops';
 
 export default async function DashboardPage() {
-  const currentUser = await getSessionUser();
-  const orgId = currentUser?.orgId ?? '';
+  const user = await getSessionUser();
+  const orgId = user?.orgId ?? '';
   const cache = getOrgCache(orgId);
   const [requests, assets, activity, org] = await Promise.all([
-    cache.listRequests(),
-    cache.listAssets(),
-    cache.listActivity(6),
-    cache.getOrg(),
+    cache.listRequests(), cache.listAssets(), cache.listActivity(8), cache.getOrg(),
   ]);
-  const orgCurrency = org?.currency ?? 'GHS';
+  const cur = org?.currency ?? 'GHS';
+  const now = new Date();
 
   const assetMap = Object.fromEntries(assets.map(a => [a.id, a]));
-  const activeAssets = assets.filter(a => !a.excluded);
-  const activeAssetIds = new Set(activeAssets.map(a => a.id));
+  const liveAssetIds = new Set(assets.filter(a => !a.excluded).map(a => a.id));
+  const active = requests.filter(r => !r.excluded && liveAssetIds.has(r.asset));
 
-  const active = requests.filter(r => !r.excluded && activeAssetIds.has(r.asset));
-  const open = active.filter(r => !['COMPLETED', 'DENIED'].includes(r.status));
-  const awaitingReview = active.filter(r => r.status === 'SUBMITTED');
-  const spendMTD = active
-    .filter(r => r.status !== 'DENIED')
-    .reduce((sum, r) => sum + r.amount, 0);
+  // ── Waiting for a decision, newest first (same order as every list) ──
+  const deciding = active.filter(NEEDS_DECISION).sort(byNewest);
+  const decideSum = deciding.reduce((s, r) => s + r.amount, 0);
+  const oldestWait = Math.max(0, ...deciding.map(r => daysSince(r.submittedAt, now) ?? 0));
+  const queue: QueueItem[] = deciding.slice(0, 6).map(r => {
+    const due = dueLabel(r.deadline, now, r.submittedAt);
+    const dup = findLikelyDuplicate(r, requests);
+    return {
+      id: r.id, title: r.title, requester: r.requester, status: r.status,
+      assetName: shortAsset(assetMap[r.asset]?.name), amount: money(r.amount, r.currency),
+      due: due.text, late: due.late || due.soon, when: r.submittedAt ? relTime(r.submittedAt) : r.submitted,
+      flag: dup ? `Looks like ${dup.id}` : r.priority === 'high' ? 'High priority' : undefined,
+    };
+  });
 
-  const completedCount = active.filter(r => r.status === 'COMPLETED').length;
-  const kpis = [
-    { label: 'Open requests',   value: String(open.length),           delta: `${awaitingReview.length} awaiting review`, spark: [0, open.length],            color: 'var(--brand)' },
-    { label: 'Awaiting review', value: String(awaitingReview.length), delta: 'needs attention',                          spark: [0, awaitingReview.length],   color: 'var(--warn)' },
-    { label: 'Spend (MTD)',     value: `${orgCurrency} ${spendMTD.toLocaleString()}`, delta: 'all non-denied requests',  spark: [0, Math.max(spendMTD, 1)],   color: 'var(--info)' },
-    { label: 'Total requests',  value: String(requests.length),       delta: `${completedCount} completed`,              spark: [0, Math.max(requests.length, 1)], color: 'var(--good)' },
-  ];
+  // ── Approved, not paid ──
+  const toPay = active.filter(r => r.status === 'APPROVED');
+  const toPaySum = toPay.reduce((s, r) => s + r.amount, 0);
 
-  const recent = [...active]
-    .sort((a, b) => b.submitted.localeCompare(a.submitted))
-    .slice(0, 5);
+  // ── Paid, receipts missing — age from the "paid" event ──
+  const paid = active.filter(r => r.status === 'PAID'); // already newest first
+  const paidEvents = paid.length ? await getDb().listEventsForRequests(paid.map(r => r.id), 200) : [];
+  const paidAt: Record<string, string> = {};
+  for (const e of paidEvents) if (e.kind === 'status' && e.status === 'PAID' && !paidAt[e.requestId]) paidAt[e.requestId] = e.ts;
+  const receipts: ReceiptItem[] = paid
+    .map(r => {
+      const days = daysSince(paidAt[r.id], now);
+      const got = receiptsTotal(r);
+      const age = got > 0
+        ? `${money(Math.max(0, r.amount - got), r.currency)} left`
+        : days === null ? 'Paid' : days === 0 ? 'Paid today' : `Paid ${days} day${days === 1 ? '' : 's'} ago`;
+      return { id: r.id, title: r.title, requester: r.requester, amount: money(r.amount, r.currency), age, stale: (days ?? 0) >= 7 };
+    });
+  const oldestPaid = Math.max(0, ...paid.map(r => daysSince(paidAt[r.id], now) ?? 0));
 
-  const needsReview      = active.filter(r => r.status === 'SUBMITTED');
-  const awaitingReceipts = active.filter(r => r.status === 'PAID');
+  // ── Spend by month (approved or further), last 6 months ──
+  const spendStatuses = new Set(['APPROVED', 'PAID', 'RECEIPTS_SUBMITTED', 'COMPLETED']);
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (5 - i), 1);
+    return { key: `${d.getFullYear()}-${d.getMonth()}`, label: d.toLocaleDateString('en-GB', { month: 'short' }), total: 0 };
+  });
+  const monthIdx = Object.fromEntries(months.map((m, i) => [m.key, i]));
+  for (const r of active) {
+    if (!spendStatuses.has(r.status) || !r.submittedAt) continue;
+    const d = new Date(r.submittedAt);
+    const i = monthIdx[`${d.getFullYear()}-${d.getMonth()}`];
+    if (i !== undefined) months[i].total += r.amount;
+  }
+  const thisMonth = months[5].total;
+  const lastMonth = months[4].total;
+  const change = lastMonth > 0 ? Math.round(((thisMonth - lastMonth) / lastMonth) * 100) : null;
+  const maxMonth = Math.max(1, ...months.map(m => m.total));
+  const monthName = now.toLocaleDateString('en-GB', { month: 'long' });
 
-  const reqsByAsset = active.reduce<Record<string, typeof active>>((acc, r) => {
-    if (r.status !== 'DENIED') (acc[r.asset] ??= []).push(r);
-    return acc;
-  }, {});
+  // ── Busiest assets this month ──
+  const byAsset: Record<string, number> = {};
+  for (const r of active) {
+    if (!spendStatuses.has(r.status) || !r.submittedAt) continue;
+    const d = new Date(r.submittedAt);
+    if (d.getMonth() !== now.getMonth() || d.getFullYear() !== now.getFullYear()) continue;
+    byAsset[r.asset] = (byAsset[r.asset] ?? 0) + r.amount;
+  }
+  const topAssets = Object.entries(byAsset).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topMax = topAssets[0]?.[1] ?? 1;
 
-  const assetStats = activeAssets.map(a => {
-    const aReqs = reqsByAsset[a.id] ?? [];
-    return { name: a.name, n: aReqs.length, spend: aReqs.reduce((s, r) => s + r.amount, 0) };
-  }).filter(a => a.n > 0).sort((a, b) => b.n - a.n).slice(0, 5);
-  const maxN = assetStats[0]?.n ?? 1;
-
-  const requesterStats = active.reduce<Record<string, { count: number; spend: number }>>((acc, r) => {
-    if (r.status === 'DENIED') return acc;
-    (acc[r.requester] ??= { count: 0, spend: 0 });
-    acc[r.requester].count++;
-    acc[r.requester].spend += r.amount;
-    return acc;
-  }, {});
-  const topRequesters = Object.entries(requesterStats)
-    .sort((a, b) => b[1].spend - a[1].spend)
-    .slice(0, 5)
-    .map(([name, s]) => ({ name, ...s }));
-  const maxRequesterSpend = topRequesters[0]?.spend ?? 1;
+  const firstName = user?.name.split(' ')[0] ?? '';
+  const dateLine = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
   return (
     <div className="page">
-      <div className="row" style={{ marginBottom: 18 }}>
-        <div>
-          <h1 className="h1">Good morning{currentUser ? `, ${currentUser.name.split(' ')[0]}` : ''}</h1>
-          <div className="muted small" style={{ marginTop: 4 }}>
-            {awaitingReview.length} request{awaitingReview.length !== 1 ? 's' : ''} need{awaitingReview.length === 1 ? 's' : ''} your review
-          </div>
+      <header className="ph">
+        <div className="t">
+          <span className="eyebrow">{dateLine}</span>
+          <h1>{greeting(now)}{firstName ? `, ${firstName}` : ''}</h1>
+          <p>
+            {deciding.length === 0
+              ? 'Nothing is waiting on you right now.'
+              : <>{deciding.length} request{deciding.length === 1 ? ' is' : 's are'} waiting on you, worth <b className="num" style={{ fontWeight: 500, color: 'var(--ink)' }}>{money(decideSum, cur)}</b>.{oldestWait > 0 && ` The oldest has waited ${oldestWait} day${oldestWait === 1 ? '' : 's'}.`}</>}
+          </p>
         </div>
-        <div className="spacer" />
-        <Link href="/requests/new" className="btn primary">{I.plus}New request</Link>
-      </div>
+      </header>
 
-      {/* KPI row */}
-      <div className="grid g-4" style={{ marginBottom: 16 }}>
-        {kpis.map((k, i) => (
-          <div key={i} className="kpi glass">
-            <div className="label">{k.label}</div>
-            <div className="value">{k.value}</div>
-            <div className="delta">{I.arrowUp}{k.delta}</div>
-            <div className="spark"><Spark data={k.spark} color={k.color} /></div>
+      <section aria-label="Summary" className="statband">
+        <Link href="/requests?view=decide">
+          <span className="l">Waiting for a decision</span>
+          <span className="v">{deciding.length}</span>
+          <span className="s">{money(decideSum, cur)}</span>
+        </Link>
+        <Link href="/requests?view=pay">
+          <span className="l">Approved, not yet paid</span>
+          <span className="v">{toPay.length}</span>
+          <span className="s">{money(toPaySum, cur)}</span>
+        </Link>
+        <Link href="/requests?view=receipts">
+          <span className="l">Paid, receipts missing</span>
+          <span className="v">{paid.length}</span>
+          <span className={'s' + (oldestPaid >= 7 ? ' late' : '')}>
+            {paid.length === 0 ? 'All accounted for' : <>{oldestPaid >= 7 && I.clock}Oldest paid {oldestPaid === 0 ? 'today' : `${oldestPaid} day${oldestPaid === 1 ? '' : 's'} ago`}</>}
+          </span>
+        </Link>
+        <div style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+            <span className="l">Approved in {monthName}</span>
+            <span className="v">{money(thisMonth, cur)}</span>
+            <span className="s">{change === null ? 'No spend last month' : change === 0 ? 'Same as last month' : `${Math.abs(change)}% ${change > 0 ? 'more' : 'less'} than last month`}</span>
           </div>
-        ))}
-      </div>
+          <svg role="img" aria-label={`Approved spend by month: ${months.map(m => `${m.label} ${money(m.total, cur)}`).join(', ')}`} width="84" height="44" viewBox="0 0 84 44" style={{ flex: 'none' }}>
+            {months.map((m, i) => {
+              const h = Math.max(2, Math.round((m.total / maxMonth) * 44));
+              return (
+                <rect key={m.key} x={i * 14.8} y={44 - h} width="10" height={h} rx="2" fill={i === 5 ? '#0E7A5A' : '#CDE3D8'}>
+                  <title>{`${m.label}: ${money(m.total, cur)}`}</title>
+                </rect>
+              );
+            })}
+          </svg>
+        </div>
+      </section>
 
-      {/* Action items */}
-      {(needsReview.length > 0 || awaitingReceipts.length > 0) && (
-        <div className="card glass" style={{ marginBottom: 16, padding: 0, overflow: 'hidden' }}>
-          <div className="card-h" style={{ padding: '14px 18px 10px', borderBottom: '1px solid var(--line)' }}>
-            <h3>Action required</h3>
-            <span className="sub">{needsReview.length + awaitingReceipts.length} item{(needsReview.length + awaitingReceipts.length) !== 1 ? 's' : ''} need{(needsReview.length + awaitingReceipts.length) === 1 ? 's' : ''} attention</span>
+      <div className="split">
+        <section className="l" aria-labelledby="queue-h">
+          <div className="card glass flush">
+            <div className="card-bar">
+              <h2 id="queue-h">Needs your decision</h2>
+              <span className="muted num" style={{ fontSize: 13 }}>{deciding.length}</span>
+              <span className="spacer" />
+              <Link href="/requests?view=decide" className="btn sm ghost">Open queue{I.chevR}</Link>
+            </div>
+            <DecisionQueue items={queue} total={deciding.length} />
           </div>
 
-          {needsReview.length > 0 && (
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px 6px', background: 'rgba(245,158,11,0.05)' }}>
-                <span style={{ width: 3, height: 16, borderRadius: 2, background: 'var(--warn)', flexShrink: 0 }} />
-                <span style={{ fontSize: 11.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#b45309' }}>Needs review</span>
-                <span style={{ fontSize: 11.5, background: 'rgba(245,158,11,0.18)', color: '#b45309', padding: '1px 7px', borderRadius: 999, fontWeight: 600 }}>{needsReview.length}</span>
+          {receipts.length > 0 && <ReceiptsQueue items={receipts.slice(0, 6)} />}
+        </section>
+
+        <aside className="r">
+          <section className="card glass" aria-labelledby="assets-h">
+            <div className="card-h">
+              <h2 id="assets-h">Busiest assets in {monthName}</h2>
+              <span className="right"><Link href="/assets" className="muted" style={{ fontSize: 13, textDecoration: 'none' }}>All assets</Link></span>
+            </div>
+            {topAssets.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>No approved spend yet this month.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {topAssets.map(([id, total]) => (
+                  <Link key={id} href={`/requests?asset=${encodeURIComponent(id)}&view=all`} style={{ display: 'flex', flexDirection: 'column', gap: 7, textDecoration: 'none' }}>
+                    <span style={{ display: 'flex', gap: 8, fontSize: 13.5, alignItems: 'baseline' }}>
+                      <span style={{ flex: 1, minWidth: 0, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortAsset(assetMap[id]?.name) || id}</span>
+                      <span className="num" style={{ color: 'var(--ink-2)', fontSize: 13 }}>{money(total, cur)}</span>
+                    </span>
+                    <span className="meter"><i style={{ width: `${Math.max(3, (total / topMax) * 100)}%` }} /></span>
+                  </Link>
+                ))}
               </div>
-              {needsReview.map(r => (
-                <Link key={r.id} href={`/requests/${r.id}`} style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}>
-                  <div className="action-row-warn">
-                    <div>
-                      <div style={{ fontWeight: 500, fontSize: 13 }}>{r.title}</div>
-                      <div className="id" style={{ marginTop: 2 }}>{r.id} · {r.requester}</div>
-                    </div>
-                    <span className="chip" style={{ fontSize: 11.5 }}>{assetMap[r.asset]?.name.split(' — ')[0]}</span>
-                    <Pill status={r.status} />
-                    <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums', color: 'var(--ink-1)', fontWeight: 500 }}>{r.currency} {r.amount.toLocaleString()}</span>
-                    <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>Due {r.deadline}</span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-
-          {awaitingReceipts.length > 0 && (
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px 6px', background: 'rgba(14,165,233,0.05)' }}>
-                <span style={{ width: 3, height: 16, borderRadius: 2, background: 'var(--info)', flexShrink: 0 }} />
-                <span style={{ fontSize: 11.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#0369a1' }}>Awaiting receipts</span>
-                <span style={{ fontSize: 11.5, background: 'rgba(14,165,233,0.18)', color: '#0369a1', padding: '1px 7px', borderRadius: 999, fontWeight: 600 }}>{awaitingReceipts.length}</span>
-              </div>
-              {awaitingReceipts.map(r => (
-                <Link key={r.id} href={`/requests/${r.id}`} style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}>
-                  <div className="action-row-info">
-                    <div>
-                      <div style={{ fontWeight: 500, fontSize: 13 }}>{r.title}</div>
-                      <div className="id" style={{ marginTop: 2 }}>{r.id} · {r.requester}</div>
-                    </div>
-                    <span className="chip" style={{ fontSize: 11.5 }}>{assetMap[r.asset]?.name.split(' — ')[0]}</span>
-                    <Pill status={r.status} />
-                    <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums', color: 'var(--ink-1)', fontWeight: 500 }}>{r.currency} {r.amount.toLocaleString()}</span>
-                    <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>Due {r.deadline}</span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="grid g-2-1">
-        {/* Recent requests */}
-        <div className="card glass">
-          <div className="card-h">
-            <h3>Recent requests</h3>
-            <span className="sub">{requests.length} total</span>
-            <div className="right">
-              <Link href="/requests" className="btn ghost small">View all {I.arrowR}</Link>
-            </div>
-          </div>
-          {recent.length === 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '36px 0', textAlign: 'center' }}>
-              <div style={{ fontSize: 36, opacity: 0.2 }}>📋</div>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink-1)' }}>No requests yet</div>
-              <div className="muted small" style={{ maxWidth: 260 }}>Once your team starts submitting payment requests, they'll appear here.</div>
-              <Link href="/requests/new" className="btn primary" style={{ marginTop: 4 }}>{I.plus}Create first request</Link>
-            </div>
-          ) : (
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Request</th><th>Asset</th><th>Status</th>
-                <th className="num">Amount</th><th>Deadline</th>
-              </tr>
-            </thead>
-            <tbody>
-              {recent.map(r => {
-                const asset = assetMap[r.asset];
-                return (
-                  <tr key={r.id}>
-                    <td>
-                      <Link href={`/requests/${r.id}`} style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}>
-                        <div style={{ fontWeight: 500 }}>{r.title}</div>
-                        <div className="id">{r.id} · {r.requester}</div>
-                      </Link>
-                    </td>
-                    <td className="muted small">{asset?.name.split(' — ')[0]}</td>
-                    <td><Pill status={r.status} /></td>
-                    <td className="num">{r.currency} {r.amount.toLocaleString()}</td>
-                    <td className="muted small">{r.deadline}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          )}
-        </div>
-
-        {/* Activity feed */}
-        <div className="card glass">
-          <div className="card-h">
-            <h3>Activity</h3>
-            <span className="sub">Live feed</span>
-          </div>
-          <div className="feed">
-            {activity.length === 0 && (
-              <div className="muted small" style={{ padding: '12px 0' }}>No activity yet.</div>
             )}
-            {activity.map((a) => (
-              <div key={a.id} className="item">
-                <Avatar name={a.who} size={28} hue={a.avHue} />
-                <div className="body">
-                  <b>{a.who}</b> {a.what}
-                </div>
-                <div className="ts">{a.ts}</div>
+          </section>
+
+          <section className="card glass" aria-labelledby="act-h">
+            <div className="card-h"><h2 id="act-h">Activity</h2></div>
+            {activity.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>Approvals, payments and receipts will show up here.</p>
+            ) : (
+              <div className="feed">
+                {activity.map(a => (
+                  <div key={a.id} className="item">
+                    <Avatar name={a.who} size={24} hue={a.avHue} />
+                    <div className="body"><b>{a.who}</b> {a.what}</div>
+                    <div className="ts">{a.ts.replace(' min ago', 'm').replace(' h ago', 'h')}</div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom row */}
-      <div className="grid g-2" style={{ marginTop: 16 }}>
-        {/* Top assets */}
-        <div className="card glass">
-          <div className="card-h">
-            <h3>Top assets by request volume</h3>
-            <span className="sub">All time</span>
-          </div>
-          {assetStats.length === 0 ? (
-            <div className="muted small">No data yet.</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {assetStats.map((a, i) => (
-                <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 60px 90px', gap: 12, alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>{a.name}</div>
-                    <div style={{ height: 6, marginTop: 6, borderRadius: 3, background: 'rgba(15,23,42,0.06)', overflow: 'hidden' }}>
-                      <div style={{ width: (a.n / maxN * 100) + '%', height: '100%', background: 'linear-gradient(90deg, var(--brand), var(--brand-2))', borderRadius: 3 }} />
-                    </div>
-                  </div>
-                  <div className="muted small num" style={{ fontVariantNumeric: 'tabular-nums' }}>{a.n} reqs</div>
-                  <div className="num" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>{orgCurrency} {a.spend.toLocaleString()}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Top requesters */}
-        <div className="card glass">
-          <div className="card-h">
-            <h3>Top requesters</h3>
-            <span className="sub">By spend · excl. denied</span>
-          </div>
-          {topRequesters.length === 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '28px 0', textAlign: 'center' }}>
-              <div style={{ fontSize: 28, opacity: 0.25 }}>👤</div>
-              <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-1)' }}>No data yet</div>
-              <div className="muted small">Requester spend will appear once requests are submitted.</div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {topRequesters.map((r, i) => (
-                <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 48px 90px', gap: 10, alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>{r.name}</div>
-                    <div style={{ height: 6, marginTop: 6, borderRadius: 3, background: 'rgba(15,23,42,0.06)', overflow: 'hidden' }}>
-                      <div style={{ width: Math.round(r.spend / maxRequesterSpend * 100) + '%', height: '100%', background: 'linear-gradient(90deg, var(--info), #0ea5e9)', borderRadius: 3 }} />
-                    </div>
-                  </div>
-                  <div className="muted small num" style={{ fontVariantNumeric: 'tabular-nums' }}>{r.count} req{r.count !== 1 ? 's' : ''}</div>
-                  <div className="num" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 500, fontSize: 12.5 }}>{orgCurrency} {r.spend.toLocaleString()}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+            )}
+          </section>
+        </aside>
       </div>
     </div>
   );

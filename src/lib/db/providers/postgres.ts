@@ -1,6 +1,7 @@
+import { byNewest } from '@/lib/format';
 import postgres from 'postgres';
 import type { IRepository } from '../repository';
-import type { Asset, AssetType, Request, RequestFilters, ActivityItem, User, Organisation, Invite } from '../types';
+import type { Asset, AssetType, Request, RequestFilters, ActivityItem, User, Organisation, Invite, RequestEvent } from '../types';
 
 // In dev, HMR re-evaluates this module on every change, creating a new pool
 // each time and exhausting Postgres's max_connections. Stash the pool on the
@@ -36,6 +37,7 @@ const REQUEST_COL: Record<string, string> = {
   orgId: 'org_id', requesterUid: 'requester_uid',
   submittedAt: 'submitted_at', additionalDetails: 'additional_details',
   payeeDetails: 'payee_details', excluded: 'excluded',
+  receipts: 'receipts', paidRef: 'paid_ref',
 };
 const ASSET_COL: Record<string, string> = { orgId: 'org_id', details: 'details', tags: 'tags', excluded: 'excluded' };
 const USER_COL: Record<string, string> = { orgId: 'org_id' };
@@ -89,6 +91,17 @@ function rowToRequest(r: any): Request {
     additionalDetails: r.additional_details ?? undefined,
     payeeDetails: r.payee_details ?? undefined,
     excluded: r.excluded ?? false,
+    receipts: Array.isArray(r.receipts) ? r.receipts : [],
+    paidRef: r.paid_ref ?? undefined,
+  };
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function rowToEvent(r: any): RequestEvent {
+  return {
+    id: r.id, orgId: r.org_id, requestId: r.request_id, kind: r.kind,
+    who: r.who, whoUid: r.who_uid ?? undefined, body: r.body ?? '',
+    status: r.status ?? undefined,
+    ts: r.ts instanceof Date ? r.ts.toISOString() : String(r.ts),
   };
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -165,7 +178,8 @@ export class PostgresRepository implements IRepository {
     } else {
       rows = await sql`SELECT * FROM requests WHERE org_id = ${orgId}`;
     }
-    return rows.map(rowToRequest);
+    // Always newest first, so every list reads in the order requests came in.
+    return rows.map(rowToRequest).sort(byNewest);
   }
 
   async getRequest(id: string): Promise<Request | null> {
@@ -175,8 +189,9 @@ export class PostgresRepository implements IRepository {
 
   async createRequest(data: Omit<Request, 'id'>): Promise<Request> {
     const sql = db();
-    const [{ count }] = await sql`SELECT COUNT(*) AS count FROM requests`;
-    const id = `REQ-${String(2500 + Number(count) + 1).padStart(4, '0')}`;
+    // Next number after the highest existing one. A COUNT would reuse an ID after a delete.
+    const [{ max }] = await sql`SELECT COALESCE(MAX(NULLIF(regexp_replace(id, '\\D', '', 'g'), '')::int), 2500) AS max FROM requests`;
+    const id = `REQ-${String(Number(max) + 1).padStart(4, '0')}`;
     await sql`
       INSERT INTO requests (
         id, org_id, asset, title, amount, currency, requester, requester_uid,
@@ -197,6 +212,8 @@ export class PostgresRepository implements IRepository {
   async updateRequest(id: string, patch: Partial<Omit<Request, 'id'>>): Promise<Request | null> {
     const mapped = toSnake(patch as Record<string, unknown>, REQUEST_COL);
     if (!Object.keys(mapped).length) return this.getRequest(id);
+    if (mapped.receipts) mapped.receipts = db().json(mapped.receipts as never);
+    if (mapped.payee_details) mapped.payee_details = db().json(mapped.payee_details as never);
     await db()`UPDATE requests SET ${db()(mapped)} WHERE id = ${id}`;
     return this.getRequest(id);
   }
@@ -339,6 +356,32 @@ export class PostgresRepository implements IRepository {
       INSERT INTO activity (id, org_id, who, what, ts, tag, av_hue)
       VALUES (${id}, ${orgId}, ${item.who}, ${item.what}, NOW(), ${item.tag}, ${item.avHue ?? null})
     `;
+  }
+
+  // ── Request events ────────────────────────────────────────────────────────
+
+  async listRequestEvents(requestId: string): Promise<RequestEvent[]> {
+    const rows = await db()`SELECT * FROM request_events WHERE request_id = ${requestId} ORDER BY ts ASC`;
+    return rows.map(rowToEvent);
+  }
+
+  async listEventsForRequests(requestIds: string[], limit = 40): Promise<RequestEvent[]> {
+    if (!requestIds.length) return [];
+    const rows = await db()`
+      SELECT * FROM request_events WHERE request_id = ANY(${requestIds}) ORDER BY ts DESC LIMIT ${limit}
+    `;
+    return rows.map(rowToEvent);
+  }
+
+  async addRequestEvent(data: Omit<RequestEvent, 'id' | 'ts'>): Promise<RequestEvent> {
+    const id = crypto.randomUUID();
+    const rows = await db()`
+      INSERT INTO request_events (id, org_id, request_id, kind, who, who_uid, body, status, ts)
+      VALUES (${id}, ${data.orgId}, ${data.requestId}, ${data.kind}, ${data.who}, ${data.whoUid ?? null},
+              ${data.body}, ${data.status ?? null}, NOW())
+      RETURNING *
+    `;
+    return rowToEvent(rows[0]);
   }
 
   // ── Invites ───────────────────────────────────────────────────────────────

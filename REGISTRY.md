@@ -97,3 +97,36 @@
 - **Currency**: loaded from `org.currency` at page level, passed to forms as prop, written to `requests.currency` on submit
 </content>
 </invoke>
+## v0.6.0 revamp (Nov 2026), this section overrides older notes above
+Design: warm ground #F6F6F3, white inset main, ink #111318 primary, status colours in globals.css (`--st-*`). Geist fonts. No gradients, glass or emoji (except Slack message previews, which mirror the real Slack messages).
+
+### Shared libs
+- `src/lib/format.ts`: STAGES, STATUS_LABEL, OPEN/NEEDS_DECISION, money, relTime, stamp, dueLabel/parseDeadline, shortAsset, findLikelyDuplicate (same asset, 45 days, payee/amount/title score)
+- `src/lib/request-ops.ts` (server): transition/comment/remind/addReceipt plus event, activity and Slack writes, isReviewer, refresh, receiptsTotal, NEXT/PREV
+- `src/lib/slack.ts` `postText()`: comments and reminders go to the webhook (status_change toggle)
+
+### Data
+- `requests.receipts` JSONB `[{url,amount,label,addedAt,addedBy}]`, `requests.paid_ref`
+- `request_events` table (kind created|status|comment|receipt|reminder|attach), repository methods `listRequestEvents`, `listEventsForRequests`, `addRequestEvent`. These drive the stepper timestamps, the Conversation thread and the mobile Updates feed
+- A full set of receipts moves PAID to RECEIPTS_SUBMITTED automatically
+
+### Admin
+- `components/admin/CommandPalette.tsx`: cmdk, ⌘K or /, C = new request, `openPalette()`; items built in `(admin)/layout.tsx`
+- `components/requests/DecisionQueue.tsx` (J/K/A/D), `ReceiptsQueue.tsx` (remind / remind all): both used on the dashboard
+- `/requests`: `_components/RequestsTable.tsx` holds saved views via `?view=` (decide/pay/receipts/overdue/done/denied/all), filters (`?asset=`, `?q=`), bulk bar (bulkDecide), a preview pane at ≥1180px with actions, J/K, CSV/PDF, pagination, amend/delete
+- `/requests/[id]`: page.tsx (stepper from events, duplicate callout, asset/requester context, prev/next) plus `_components/RequestDetail.tsx` (DetailActions with deny/paid dialogs, ReceiptsPanel with reconciliation, AttachmentsPanel)
+- `components/requests/`: PaymentDetails (+CopyButton), ReceiptForm (desktop/mobile, uploads on save), Thread, Composer
+- Actions return `{ok}|{ok:false,error}`; `advanceStatus(id, expectedStatus, {note,paidRef})` refuses stale status
+- `/assets`: acard grid, `?type=` tabs, spend this year with a meter
+
+### Employee mobile
+- `components/mobile/TabBar.tsx` (Updates dot = others' events in the last 2 days, computed in m/layout), `ReqCard.tsx` (+StagesMini)
+- `/m` home: hero card (receipt needed > recent denial > latest open > all clear), in-progress list, stat tiles
+- `/m/requests/[id]`: receipts meter, ReceiptUpload (camera, `?receipt=1` opens it), vertical progress, messages (postMyComment), `?new=1` confirmation
+- `/m/updates`: real feed from request_events
+
+### Theme and motion (v0.6.0, emerald)
+- Tokens in `globals.css` `:root`: `--brand #0E7A5A`, `--brand-deep #0B3B2E` (admin frame and sidebar, mobile hero, toast, bulk bar), `--brand-tint`, `--brand-ink`, `--brand-ring` (focus), `--brand-mint`; elevation `--e1` (cards) `--e2` (hover, popovers) `--e3` (modals, toasts). Change the theme here only.
+- Admin shell: dark green `.app` frame, `.main` inset panel on `--ground` with white cards on top. The `/requests` workspace has its own white panel.
+- Motion section "═══ Motion ═══" near the end of globals.css: page entrance stagger (`.page > *`, `.m-content > *`, `.rise`), list cascades, `.qrow.leaving` exit (DecisionQueue waits 160ms before removing), meter/stepper fills, Radix popper enter/exit, touch press feedback. Reduced-motion fallbacks are in the final media block. The command palette and J/K focus are deliberately not animated.
+- Ordering: `byNewest` (format.ts) is applied inside `listRequests` in both providers, so every list is newest-submitted first. New IDs use MAX(id)+1 (Postgres), not COUNT.

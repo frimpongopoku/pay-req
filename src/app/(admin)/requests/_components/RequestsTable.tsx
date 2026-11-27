@@ -1,31 +1,38 @@
 'use client';
-import { useState, useTransition, useEffect, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useTransition, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import type { Request, Asset } from '@/lib/db';
 import { Avatar } from '@/components/ui/Avatar';
 import { Pill } from '@/components/ui/Pill';
 import { I } from '@/components/ui/icons';
 import { RowMenu } from '@/components/ui/RowMenu';
+import { PaymentDetails } from '@/components/requests/PaymentDetails';
 import { AmendRequestModal } from './AmendRequestModal';
 import { deleteRequest } from '../actions';
+import { advanceStatus, denyRequest, bulkDecide, sendReminder } from '../[id]/actions';
 
-type FilterId = 'all' | 'open' | 'mine' | 'APPROVED' | 'PAID';
-const PAGE_SIZES = [10, 25, 50, 100];
+export type ViewId = 'decide' | 'pay' | 'receipts' | 'overdue' | 'done' | 'denied' | 'all';
+export interface RowMeta { due: string; rel: string; late: boolean; soon: boolean; live: boolean; dup?: string; got: number }
 
-const TABS: { id: FilterId; label: string; count: (r: Request[]) => number }[] = [
-  { id: 'all',      label: 'All',      count: r => r.length },
-  { id: 'open',     label: 'Open',     count: r => r.filter(x => !['COMPLETED','DENIED'].includes(x.status)).length },
-  { id: 'mine',     label: 'Needs me', count: r => r.filter(x => x.status === 'SUBMITTED').length },
-  { id: 'APPROVED', label: 'Approved', count: r => r.filter(x => x.status === 'APPROVED').length },
-  { id: 'PAID',     label: 'Paid',     count: r => r.filter(x => x.status === 'PAID').length },
+const VIEWS: { id: ViewId; label: string; test: (r: Request, m: RowMeta) => boolean }[] = [
+  { id: 'decide',   label: 'Needs decision',      test: r => r.status === 'SUBMITTED' || r.status === 'UNDER_REVIEW' },
+  { id: 'pay',      label: 'To pay',              test: r => r.status === 'APPROVED' },
+  { id: 'receipts', label: 'Waiting on receipts', test: r => r.status === 'PAID' },
+  { id: 'overdue',  label: 'Overdue',             test: (_r, m) => m.late },
+  { id: 'done',     label: 'Done',                test: r => r.status === 'COMPLETED' || r.status === 'RECEIPTS_SUBMITTED' },
+  { id: 'denied',   label: 'Denied',              test: r => r.status === 'DENIED' },
+  { id: 'all',      label: 'All',                 test: () => true },
 ];
+const PAGE_SIZES = [25, 50, 100];
 
 interface Props {
   requests: Request[];
   assetMap: Record<string, Asset>;
+  meta: Record<string, RowMeta>;
+  initialView: ViewId;
 }
 
-// ── Pagination helper ──────────────────────────────────────────────────────
 function pageNumbers(current: number, total: number): (number | '…')[] {
   if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
   if (current <= 4) return [1, 2, 3, 4, 5, '…', total];
@@ -33,16 +40,11 @@ function pageNumbers(current: number, total: number): (number | '…')[] {
   return [1, '…', current - 1, current, current + 1, '…', total];
 }
 
-// ── CSV export ─────────────────────────────────────────────────────────────
 function buildCSV(rows: Request[], assetMap: Record<string, Asset>) {
-  const headers = ['ID','Title','Asset','Requester','Status','Amount','Currency','Deadline','Priority','Submitted'];
+  const headers = ['ID', 'Title', 'Asset', 'Requester', 'Status', 'Amount', 'Currency', 'Deadline', 'Priority', 'Submitted', 'Payee', 'Paid ref'];
   const lines = rows.map(r => [
-    r.id, r.title,
-    assetMap[r.asset]?.name ?? r.asset,
-    r.requester, r.status,
-    r.amount, r.currency,
-    r.deadline, r.priority,
-    r.submitted,
+    r.id, r.title, assetMap[r.asset]?.name ?? r.asset, r.requester, r.status,
+    r.amount, r.currency, r.deadline, r.priority, r.submitted, r.payee, r.paidRef ?? '',
   ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
   return [headers.join(','), ...lines].join('\n');
 }
@@ -55,353 +57,460 @@ function downloadBlob(content: string, filename: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
-// ── PDF export (print-to-PDF via new window) ───────────────────────────────
-function printPDF(rows: Request[], assetMap: Record<string, Asset>, dateLabel: string) {
+function esc(s: string) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!)); }
+
+function printPDF(rows: Request[], assetMap: Record<string, Asset>, label: string) {
   const win = window.open('', '_blank');
   if (!win) return;
-  const totalSpend = rows.filter(r => r.status !== 'DENIED').reduce((s, r) => s + r.amount, 0);
+  const total = rows.filter(r => r.status !== 'DENIED').reduce((s, r) => s + r.amount, 0);
   const currency = rows[0]?.currency ?? '';
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
-  <title>PayReq Export</title>
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PayReq export</title>
   <style>
     *{box-sizing:border-box;margin:0;padding:0}
-    body{font-family:-apple-system,system-ui,sans-serif;font-size:12px;color:#0f172a;padding:32px}
-    .hd{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;border-bottom:2px solid #6366f1;padding-bottom:14px}
-    .hd h1{font-size:20px;font-weight:700;color:#6366f1}
-    .hd .meta{font-size:11px;color:#64748b;margin-top:4px}
-    .stats{display:flex;gap:24px;margin-bottom:18px}
-    .stat{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 16px}
-    .stat .val{font-size:16px;font-weight:700}
-    .stat .lbl{font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-top:2px}
+    body{font-family:-apple-system,system-ui,sans-serif;font-size:12px;color:#111318;padding:32px}
+    h1{font-size:18px;font-weight:600;letter-spacing:-.01em}
+    .meta{font-size:11px;color:#6B7180;margin:4px 0 18px}
+    .stats{display:flex;gap:28px;margin-bottom:18px;padding:12px 0;border-top:1px solid #E6E5E0;border-bottom:1px solid #E6E5E0}
+    .stat .val{font-size:15px;font-weight:600}.stat .lbl{font-size:10.5px;color:#6B7180;margin-top:2px}
     table{width:100%;border-collapse:collapse}
-    thead th{background:#f1f5f9;padding:8px 10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#475569}
-    tbody td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:11.5px}
-    tbody tr:hover td{background:#fafafa}
-    .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:600}
-    .pill.COMPLETED{background:#d1fae5;color:#065f46}
-    .pill.APPROVED{background:#dcfce7;color:#15803d}
-    .pill.PAID{background:#dbeafe;color:#1d4ed8}
-    .pill.SUBMITTED{background:#f1f5f9;color:#475569}
-    .pill.DENIED{background:#fee2e2;color:#991b1b}
-    .pill.RECEIPTS_SUBMITTED{background:#ede9fe;color:#5b21b6}
-    .high{color:#dc2626;font-weight:600}
-    .num{text-align:right;font-variant-numeric:tabular-nums}
-    @media print{@page{margin:20mm}body{padding:0}}
+    th{padding:7px 8px;text-align:left;font-size:10.5px;font-weight:500;color:#6B7180;border-bottom:1px solid #E6E5E0}
+    td{padding:7px 8px;border-bottom:1px solid #F2F1EC;font-size:11.5px}
+    .num{text-align:right;font-variant-numeric:tabular-nums}.id{font-family:ui-monospace,monospace;color:#6B7180;font-size:10.5px}
+    @media print{@page{margin:16mm}body{padding:0}}
   </style></head><body>
-  <div class="hd">
-    <div><h1>PayReq — Requests Export</h1>
-    <div class="meta">${dateLabel} · ${rows.length} record${rows.length !== 1 ? 's' : ''} · Generated ${new Date().toLocaleString()}</div></div>
-  </div>
+  <h1>PayReq · ${esc(label)}</h1>
+  <div class="meta">${rows.length} request${rows.length !== 1 ? 's' : ''} · generated ${new Date().toLocaleString()}</div>
   <div class="stats">
-    <div class="stat"><div class="val">${rows.length}</div><div class="lbl">Total records</div></div>
-    <div class="stat"><div class="val">${rows.filter(r => !['COMPLETED','DENIED'].includes(r.status)).length}</div><div class="lbl">Still open</div></div>
-    <div class="stat"><div class="val">${rows.filter(r => r.status === 'COMPLETED').length}</div><div class="lbl">Completed</div></div>
-    <div class="stat"><div class="val">${currency} ${totalSpend.toLocaleString()}</div><div class="lbl">Total spend</div></div>
+    <div class="stat"><div class="val">${rows.length}</div><div class="lbl">Requests</div></div>
+    <div class="stat"><div class="val">${rows.filter(r => !['COMPLETED', 'DENIED'].includes(r.status)).length}</div><div class="lbl">Still open</div></div>
+    <div class="stat"><div class="val">${currency} ${total.toLocaleString()}</div><div class="lbl">Total, excluding denied</div></div>
   </div>
-  <table>
-    <thead><tr><th>ID</th><th>Title</th><th>Asset</th><th>Requester</th><th>Status</th><th class="num">Amount</th><th>Deadline</th><th>Priority</th><th>Submitted</th></tr></thead>
-    <tbody>${rows.map(r => `<tr>
-      <td style="font-family:monospace;font-size:10.5px;color:#64748b">${r.id}</td>
-      <td>${r.title}</td>
-      <td>${assetMap[r.asset]?.name.split(' — ')[0] ?? r.asset}</td>
-      <td>${r.requester}</td>
-      <td><span class="pill ${r.status}">${r.status.replace('_',' ')}</span></td>
-      <td class="num">${r.currency} ${r.amount.toLocaleString()}</td>
-      <td>${r.deadline}</td>
-      <td class="${r.priority === 'high' ? 'high' : ''}">${r.priority}</td>
-      <td style="color:#64748b">${r.submitted}</td>
-    </tr>`).join('')}</tbody>
-  </table>
-  <script>window.addEventListener('load',()=>{window.print();})</script>
-  </body></html>`);
+  <table><thead><tr><th>ID</th><th>Title</th><th>Asset</th><th>Requester</th><th>Status</th><th class="num">Amount</th><th>Due</th></tr></thead>
+  <tbody>${rows.map(r => `<tr><td class="id">${esc(r.id)}</td><td>${esc(r.title)}</td><td>${esc((assetMap[r.asset]?.name ?? r.asset).split(' — ')[0])}</td><td>${esc(r.requester)}</td><td>${esc(r.status.replace(/_/g, ' ').toLowerCase())}</td><td class="num">${esc(r.currency)} ${r.amount.toLocaleString()}</td><td>${esc(r.deadline)}</td></tr>`).join('')}</tbody></table>
+  <script>window.addEventListener('load',()=>window.print())</script></body></html>`);
   win.document.close();
 }
 
-// ── Main component ─────────────────────────────────────────────────────────
-export function RequestsTable({ requests, assetMap }: Props) {
+function isTyping(e: KeyboardEvent) {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+}
+
+export function RequestsTable({ requests, assetMap, meta, initialView }: Props) {
   const router = useRouter();
-  const [filter, setFilter]           = useState<FilterId>('all');
-  const [showFilters, setShowFilters] = useState(false);
-  const [dateFrom, setDateFrom]       = useState('');
-  const [dateTo, setDateTo]           = useState('');
-  const [assetFilter, setAssetFilter] = useState('');
-  const [priorityFilter, setPriorityFilter] = useState<string[]>([]);
-  const [page, setPage]               = useState(1);
-  const [pageSize, setPageSize]       = useState(25);
-  const [amending, setAmending]       = useState<Request | null>(null);
-  const [, startTransition]           = useTransition();
+  const pathname = usePathname();
+  const params = useSearchParams();
 
-  // Unique assets + requesters for filter dropdowns
-  const uniqueAssets = useMemo(() =>
-    [...new Map(requests.map(r => [r.asset, assetMap[r.asset]])).entries()]
-      .filter(([, a]) => a)
-      .map(([id, a]) => ({ id, name: a!.name.split(' — ')[0] }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    [requests, assetMap],
-  );
+  const [view, setView] = useState<ViewId>(initialView);
+  const [q, setQ] = useState(params.get('q') ?? '');
+  const [assetFilter, setAssetFilter] = useState(params.get('asset') ?? '');
+  const [requester, setRequester] = useState('');
+  const [priority, setPriority] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [showDates, setShowDates] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [amending, setAmending] = useState<Request | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [pending, start] = useTransition();
 
-  const activeFilterCount = [
-    dateFrom, dateTo, assetFilter,
-    priorityFilter.length > 0 ? 'x' : '',
-  ].filter(Boolean).length;
+  useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(null), 3200); return () => clearTimeout(t); }, [msg]);
 
-  // Apply all filters
-  const fullyFiltered = useMemo(() => {
+  // keep the view in the URL so it can be shared and survives refresh
+  useEffect(() => {
+    const sp = new URLSearchParams(params.toString());
+    sp.set('view', view);
+    if (assetFilter) sp.set('asset', assetFilter); else sp.delete('asset');
+    if (q) sp.set('q', q); else sp.delete('q');
+    router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, assetFilter]);
+
+  const requesters = useMemo(() => [...new Set(requests.map(r => r.requester))].sort(), [requests]);
+  const assetsInUse = useMemo(() =>
+    [...new Set(requests.map(r => r.asset))].filter(id => assetMap[id])
+      .map(id => ({ id, name: assetMap[id].name.split(' — ')[0] })).sort((a, b) => a.name.localeCompare(b.name)),
+  [requests, assetMap]);
+
+  const base = useMemo(() => {
+    const term = q.trim().toLowerCase();
     const from = dateFrom ? new Date(dateFrom).getTime() : null;
-    const to   = dateTo   ? new Date(dateTo + 'T23:59:59').getTime() : null;
+    const to = dateTo ? new Date(dateTo + 'T23:59:59').getTime() : null;
     return requests.filter(r => {
-      // Tab filter
-      if (filter === 'open' && ['COMPLETED','DENIED'].includes(r.status)) return false;
-      if (filter === 'mine' && r.status !== 'SUBMITTED') return false;
-      if (filter === 'APPROVED' && r.status !== 'APPROVED') return false;
-      if (filter === 'PAID' && r.status !== 'PAID') return false;
-      // Date range
+      if (assetFilter && r.asset !== assetFilter) return false;
+      if (requester && r.requester !== requester) return false;
+      if (priority && r.priority !== priority) return false;
       if (from || to) {
         const ts = r.submittedAt ? new Date(r.submittedAt).getTime() : null;
-        if (!ts) return false;
-        if (from && ts < from) return false;
-        if (to   && ts > to)   return false;
+        if (!ts || (from && ts < from) || (to && ts > to)) return false;
       }
-      // Asset
-      if (assetFilter && r.asset !== assetFilter) return false;
-      // Priority
-      if (priorityFilter.length && !priorityFilter.includes(r.priority)) return false;
+      if (term) {
+        const hay = `${r.id} ${r.title} ${r.payee} ${r.requester} ${assetMap[r.asset]?.name ?? ''}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
       return true;
     });
-  }, [requests, filter, dateFrom, dateTo, assetFilter, priorityFilter]);
+  }, [requests, q, assetFilter, requester, priority, dateFrom, dateTo, assetMap]);
 
-  // Reset to page 1 on any filter change
-  useEffect(() => { setPage(1); }, [filter, dateFrom, dateTo, assetFilter, priorityFilter, pageSize]);
+  const counts = useMemo(() => Object.fromEntries(VIEWS.map(v => [v.id, base.filter(r => v.test(r, meta[r.id])).length])), [base, meta]);
+  const rows = useMemo(() => {
+    const v = VIEWS.find(x => x.id === view)!;
+    return base.filter(r => v.test(r, meta[r.id]))
+      .sort((a, b) => (b.submittedAt ?? '').localeCompare(a.submittedAt ?? ''));
+  }, [base, view, meta]);
 
-  const totalPages = Math.max(1, Math.ceil(fullyFiltered.length / pageSize));
-  const paginated  = fullyFiltered.slice((page - 1) * pageSize, page * pageSize);
-  const startIdx   = fullyFiltered.length === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIdx     = Math.min(page * pageSize, fullyFiltered.length);
+  useEffect(() => { setPage(1); setSelected(new Set()); }, [view, q, assetFilter, requester, priority, dateFrom, dateTo, pageSize]);
 
-  function clearFilters() {
-    setDateFrom(''); setDateTo(''); setAssetFilter(''); setPriorityFilter([]);
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const paged = rows.slice((page - 1) * pageSize, page * pageSize);
+  const preview = rows.find(r => r.id === previewId) ?? null;
+  // Keep the last request rendered while the drawer slides out.
+  const lastShown = useRef<Request | null>(null);
+  if (preview) lastShown.current = preview;
+  const shown = preview ?? lastShown.current;
+  const previewIdx = preview ? paged.findIndex(r => r.id === preview.id) : -1;
+  const filtersOn = [assetFilter, requester, priority, dateFrom, dateTo].filter(Boolean).length;
+
+  function open(r: Request) {
+    if (window.matchMedia('(min-width: 720px)').matches) setPreviewId(r.id);
+    else router.push(`/requests/${r.id}`);
   }
 
-  function togglePriority(p: string) {
-    setPriorityFilter(prev => prev.includes(p) ? prev.filter(x => x !== p) : [...prev, p]);
+  function toggle(id: string) {
+    setSelected(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  }
+  const allOnPage = paged.length > 0 && paged.every(r => selected.has(r.id));
+  function toggleAll() {
+    setSelected(s => { const n = new Set(s); paged.forEach(r => allOnPage ? n.delete(r.id) : n.add(r.id)); return n; });
   }
 
-  function handleExportCSV() {
-    const dateLabel = dateFrom || dateTo
-      ? `${dateFrom || 'start'} to ${dateTo || 'now'}`
-      : 'all-time';
-    downloadBlob(buildCSV(fullyFiltered, assetMap), `payreq-requests-${dateLabel}.csv`, 'text/csv');
+  const selRows = rows.filter(r => selected.has(r.id));
+  const selSum = selRows.reduce((s, r) => s + r.amount, 0);
+  const selCur = selRows[0]?.currency ?? '';
+  const selDecidable = selRows.filter(r => r.status === 'SUBMITTED' || r.status === 'UNDER_REVIEW');
+
+  function bulk(decision: 'approve' | 'deny') {
+    const ids = selDecidable.map(r => r.id);
+    start(async () => {
+      const res = await bulkDecide(ids, decision);
+      setSelected(new Set());
+      setMsg(res.ok ? `${decision === 'approve' ? 'Approved' : 'Denied'} ${res.done}${res.skipped ? `, skipped ${res.skipped} that had changed` : ''}` : (res.error ?? 'Something went wrong'));
+      router.refresh();
+    });
   }
 
-  function handleExportPDF() {
-    const dateLabel = dateFrom || dateTo
-      ? `${dateFrom || 'start'} to ${dateTo || 'now'}`
-      : 'All time';
-    printPDF(fullyFiltered, assetMap, dateLabel);
-  }
+  // J/K move through the preview; A/D decide when the preview is waiting for a decision
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || !paged.length) return;
+      const k = e.key.toLowerCase();
+      if (k === 'j' || k === 'k') {
+        e.preventDefault();
+        const i = previewIdx < 0 ? 0 : Math.max(0, Math.min(paged.length - 1, previewIdx + (k === 'j' ? 1 : -1)));
+        setPreviewId(paged[i].id);
+      } else if (k === 'escape') {
+        setPreviewId(null);
+      } else if (k === 'enter' && preview) {
+        router.push(`/requests/${preview.id}`);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
-  const pages = pageNumbers(page, totalPages);
+  const label = VIEWS.find(v => v.id === view)!.label;
 
   return (
     <>
       {amending && <AmendRequestModal request={amending} onClose={() => setAmending(null)} />}
 
-      <div className="card glass" style={{ padding: 0, overflow: 'hidden' }}>
-
-        {/* ── Tab bar ── */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '10px 14px', borderBottom: '1px solid var(--line)', flexWrap: 'wrap' }}>
-          {TABS.map(t => (
-            <button key={t.id} onClick={() => setFilter(t.id)} className="btn ghost" style={{ fontWeight: filter === t.id ? 600 : 400, color: filter === t.id ? 'var(--ink-0)' : 'var(--ink-2)', background: filter === t.id ? 'rgba(255,255,255,0.85)' : 'transparent', border: filter === t.id ? '1px solid var(--glass-border)' : '1px solid transparent' }}>
-              {t.label}
-              <span className="muted small" style={{ marginLeft: 4 }}>{t.count(requests)}</span>
-            </button>
-          ))}
-          <div className="spacer" />
-
-          {/* Filters button */}
+      <div role="tablist" aria-label="Saved views" className="tabs" style={{ padding: '10px 14px', borderBottom: '1px solid var(--line-2)' }}>
+        {VIEWS.map(v => (
           <button
-            className={'btn ghost' + (showFilters ? ' active' : '')}
-            style={{ position: 'relative', background: showFilters ? 'rgba(99,102,241,0.08)' : undefined, borderColor: showFilters ? 'rgba(99,102,241,0.3)' : undefined, color: showFilters ? 'var(--brand)' : undefined }}
-            onClick={() => setShowFilters(v => !v)}
+            key={v.id}
+            type="button"
+            role="tab"
+            aria-selected={view === v.id}
+            className={'tab' + (v.id === 'overdue' && counts.overdue > 0 ? ' warn' : '')}
+            onClick={() => { setView(v.id); setPreviewId(null); }}
           >
-            {I.filter}Filters
-            {activeFilterCount > 0 && (
-              <span style={{ background: 'var(--brand)', color: '#fff', borderRadius: 999, fontSize: 10, fontWeight: 700, padding: '0 5px', minWidth: 16, textAlign: 'center', lineHeight: '16px', display: 'inline-block' }}>
-                {activeFilterCount}
-              </span>
+            {v.label} <b>{counts[v.id]}</b>
+          </button>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', flex: 1, minHeight: 0, alignItems: 'stretch' }}>
+        <section aria-label="Request list" style={{ flex: '3 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', padding: '12px 16px' }}>
+            <label className="inp-search" style={{ flex: '1 1 200px', maxWidth: 300 }}>
+              {I.search}
+              <span className="sr-only">Filter requests</span>
+              <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Title, payee, person or REQ number" />
+            </label>
+
+            <span className={'chipf' + (assetFilter ? ' set' : '')}>
+              {assetFilter ? <>Asset: {assetMap[assetFilter]?.name.split(' — ')[0] ?? assetFilter}</> : <>{I.plus}Asset</>}
+              <select aria-label="Filter by asset" value={assetFilter} onChange={e => setAssetFilter(e.target.value)}>
+                <option value="">Any asset</option>
+                {assetsInUse.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </span>
+            <span className={'chipf' + (requester ? ' set' : '')}>
+              {requester ? <>By: {requester}</> : <>{I.plus}Requester</>}
+              <select aria-label="Filter by requester" value={requester} onChange={e => setRequester(e.target.value)}>
+                <option value="">Anyone</option>
+                {requesters.map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </span>
+            <span className={'chipf' + (priority ? ' set' : '')}>
+              {priority ? <>Priority: {priority === 'med' ? 'medium' : priority}</> : <>{I.plus}Priority</>}
+              <select aria-label="Filter by priority" value={priority} onChange={e => setPriority(e.target.value)}>
+                <option value="">Any priority</option>
+                <option value="high">High</option><option value="med">Medium</option><option value="low">Low</option>
+              </select>
+            </span>
+            <button type="button" className={'chipf' + (dateFrom || dateTo ? ' set' : '')} onClick={() => setShowDates(s => !s)} aria-expanded={showDates}>
+              {dateFrom || dateTo ? <>Submitted {dateFrom || '…'} to {dateTo || 'now'}</> : <>{I.plus}Date</>}
+            </button>
+            {filtersOn > 0 && (
+              <button type="button" className="btn sm ghost" onClick={() => { setAssetFilter(''); setRequester(''); setPriority(''); setDateFrom(''); setDateTo(''); }}>Clear</button>
             )}
-          </button>
+            <span className="spacer" />
+            <button type="button" className="btn sm ghost" onClick={() => downloadBlob(buildCSV(rows, assetMap), `payreq-${view}.csv`, 'text/csv')}>{I.download}CSV</button>
+            <button type="button" className="btn sm ghost" onClick={() => printPDF(rows, assetMap, label)}>{I.download}PDF</button>
+          </div>
 
-          {/* Export buttons */}
-          <button className="btn ghost" onClick={handleExportCSV} title="Export filtered results as CSV">
-            {I.download}CSV
-          </button>
-          <button className="btn ghost" onClick={handleExportPDF} title="Export filtered results as PDF">
-            {I.download}PDF
-          </button>
-        </div>
+          {showDates && (
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', padding: '0 16px 12px', alignItems: 'flex-end' }}>
+              <div className="field"><label htmlFor="df">Submitted from</label><input id="df" type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} /></div>
+              <div className="field"><label htmlFor="dt">to</label><input id="dt" type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} /></div>
+            </div>
+          )}
 
-        {/* ── Filter panel ── */}
-        {showFilters && (
-          <div style={{ padding: '12px 16px', background: 'rgba(99,102,241,0.03)', borderBottom: '1px solid var(--line)', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Date from</label>
-              <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
-                style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--line-strong)', background: 'rgba(255,255,255,0.85)', fontSize: 13, fontFamily: 'inherit', color: 'var(--ink-0)', outline: 'none' }} />
+          {requests.length === 0 ? (
+            <div className="empty">
+              <div className="ic-w">{I.inbox}</div>
+              <b>No requests yet</b>
+              <p>Payment requests from your team show up here. You can also create one yourself.</p>
+              <Link href="/requests/new" className="btn primary" style={{ marginTop: 6 }}>{I.plus}New request</Link>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Date to</label>
-              <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
-                style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--line-strong)', background: 'rgba(255,255,255,0.85)', fontSize: 13, fontFamily: 'inherit', color: 'var(--ink-0)', outline: 'none' }} />
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="tbl" style={{ minWidth: 760 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 20 }}><input type="checkbox" className="cb" aria-label="Select all on this page" checked={allOnPage} onChange={toggleAll} /></th>
+                    <th>Request</th>
+                    <th>Asset</th>
+                    <th>Status</th>
+                    <th className="num">Amount</th>
+                    <th className="num">Due</th>
+                    <th style={{ width: 40 }}><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paged.length === 0 && (
+                    <tr><td colSpan={7} className="muted" style={{ textAlign: 'center', height: 120 }}>
+                      {filtersOn || q ? 'No requests match these filters.' : `Nothing in “${label}”.`}
+                    </td></tr>
+                  )}
+                  {paged.map(r => {
+                    const m = meta[r.id];
+                    const asset = assetMap[r.asset];
+                    const excluded = r.excluded || asset?.excluded;
+                    return (
+                      <tr key={r.id} className={preview?.id === r.id ? 'sel' : ''} onClick={() => open(r)} style={{ opacity: excluded ? 0.7 : 1 }}>
+                        <td onClick={e => e.stopPropagation()}>
+                          <input type="checkbox" className="cb" aria-label={`Select ${r.id}`} checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
+                        </td>
+                        <td style={{ maxWidth: 340 }}>
+                          <Link href={`/requests/${r.id}`} onClick={e => { e.preventDefault(); }} style={{ display: 'flex', flexDirection: 'column', gap: 3, textDecoration: 'none', color: 'inherit' }}>
+                            <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              {r.priority === 'high' && <span style={{ color: 'var(--st-den)', display: 'grid' }} title="High priority">{I.flag}</span>}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.title}</span>
+                            </span>
+                            <span className="muted" style={{ fontSize: 12.5, display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <span className="mono">{r.id}</span> · {r.requester}
+                              {m?.dup && <span className="flag-chip">Looks like {m.dup}</span>}
+                              {excluded && <span className="pill neutral" style={{ height: 18, fontSize: 11 }}>Not in stats</span>}
+                            </span>
+                          </Link>
+                        </td>
+                        <td style={{ color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>{asset?.name.split(' — ')[0] ?? r.asset}</td>
+                        <td><Pill status={r.status} /></td>
+                        <td className="num" style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{r.currency} {r.amount.toLocaleString()}</td>
+                        <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                          <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                            <span style={{ color: m?.live ? 'var(--ink)' : 'var(--ink-3)' }}>{m?.due ?? r.deadline}</span>
+                            {m?.rel && <span style={{ fontSize: 12, fontWeight: 500, color: m.late ? 'var(--attention-ink)' : m.soon ? 'var(--st-rec)' : 'var(--ink-3)' }}>{m.rel}</span>}
+                          </span>
+                        </td>
+                        <td onClick={e => e.stopPropagation()}>
+                          <RowMenu items={[
+                            { label: 'Open', onClick: () => router.push(`/requests/${r.id}`) },
+                            { label: 'Amend', disabled: r.status === 'COMPLETED', onClick: () => setAmending(r) },
+                            { label: 'Delete', danger: true, onClick: () => {
+                              if (!confirm(`Delete “${r.title}”? This can't be undone.`)) return;
+                              start(() => deleteRequest(r.id));
+                            } },
+                          ]} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Asset</label>
-              <select value={assetFilter} onChange={e => setAssetFilter(e.target.value)}
-                style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--line-strong)', background: 'rgba(255,255,255,0.85)', fontSize: 13, fontFamily: 'inherit', color: 'var(--ink-0)', outline: 'none', minWidth: 160 }}>
-                <option value="">All assets</option>
-                {uniqueAssets.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          )}
+
+          <div style={{ flex: 1 }} />
+
+          {selected.size > 0 && (
+            <div className="bulkbar" role="toolbar" aria-label="Bulk actions">
+              <span className="num" style={{ fontSize: 13, marginRight: 8 }}>{selected.size} selected · {selCur} {selSum.toLocaleString()}</span>
+              {selDecidable.length > 0 && (
+                <>
+                  <button type="button" className="btn" disabled={pending} onClick={() => bulk('approve')}>
+                    <span style={{ color: '#7FD59A', display: 'grid' }}>{I.check}</span>Approve {selDecidable.length === selected.size ? (selected.size === 2 ? 'both' : 'all') : selDecidable.length}
+                  </button>
+                  <button type="button" className="btn" disabled={pending} onClick={() => { if (confirm(`Deny ${selDecidable.length} request${selDecidable.length === 1 ? '' : 's'}?`)) bulk('deny'); }}>Deny</button>
+                </>
+              )}
+              <button type="button" className="btn" onClick={() => downloadBlob(buildCSV(selRows, assetMap), 'payreq-selected.csv', 'text/csv')}>Export</button>
+              <button type="button" className="btn" aria-label="Clear selection" onClick={() => setSelected(new Set())} style={{ padding: '0 8px' }}>{I.x}</button>
+            </div>
+          )}
+
+          {rows.length > pageSize && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderTop: '1px solid var(--line-2)', flexWrap: 'wrap' }}>
+              <span className="muted num" style={{ fontSize: 13 }}>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, rows.length)} of {rows.length}</span>
+              <span className="spacer" />
+              <button type="button" className="btn sm ghost icon" aria-label="Previous page" disabled={page === 1} onClick={() => setPage(p => p - 1)}>‹</button>
+              {pageNumbers(page, totalPages).map((p, i) => p === '…'
+                ? <span key={`e${i}`} className="muted">…</span>
+                : <button key={p} type="button" className={'btn sm' + (p === page ? '' : ' ghost')} aria-current={p === page ? 'page' : undefined} onClick={() => setPage(p)}>{p}</button>)}
+              <button type="button" className="btn sm ghost icon" aria-label="Next page" disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>›</button>
+              <select aria-label="Rows per page" value={pageSize} onChange={e => setPageSize(Number(e.target.value))} className="input-base" style={{ width: 'auto', minHeight: 30, padding: '0 8px', fontSize: 12.5 }}>
+                {PAGE_SIZES.map(s => <option key={s} value={s}>{s} per page</option>)}
               </select>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Priority</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {[['high','🔴 High'],['med','🟡 Med'],['low','🟢 Low']].map(([val, lbl]) => (
-                  <label key={val} style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 10px', borderRadius: 8, border: `1px solid ${priorityFilter.includes(val) ? 'var(--brand)' : 'var(--line-strong)'}`, background: priorityFilter.includes(val) ? 'var(--brand-soft)' : 'rgba(255,255,255,0.85)', cursor: 'pointer', fontSize: 12.5, fontFamily: 'inherit', userSelect: 'none' }}>
-                    <input type="checkbox" checked={priorityFilter.includes(val)} onChange={() => togglePriority(val)} style={{ accentColor: 'var(--brand)', margin: 0 }} />
-                    {lbl}
-                  </label>
-                ))}
-              </div>
-            </div>
-            {activeFilterCount > 0 && (
-              <button className="btn ghost" onClick={clearFilters} style={{ alignSelf: 'flex-end', color: 'var(--bad)', borderColor: 'rgba(239,68,68,0.25)' }}>
-                Clear filters
-              </button>
-            )}
-            <div style={{ alignSelf: 'flex-end', marginLeft: 'auto', fontSize: 12.5, color: 'var(--ink-3)' }}>
-              {fullyFiltered.length} record{fullyFiltered.length !== 1 ? 's' : ''} match
-            </div>
-          </div>
-        )}
+          )}
+        </section>
 
-        {/* ── Zero-state: org has no requests at all ── */}
-        {requests.length === 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '56px 24px', textAlign: 'center' }}>
-            <div style={{ width: 56, height: 56, borderRadius: 16, background: 'linear-gradient(135deg,var(--brand-soft),rgba(139,92,246,0.1))', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24 }}>📥</div>
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-0)' }}>No requests yet</div>
-            <div className="muted small" style={{ maxWidth: 300, lineHeight: 1.6 }}>
-              Payment requests submitted by your team will show up here. Create the first one to get started.
-            </div>
-            <a href="/requests/new" className="btn primary" style={{ marginTop: 4 }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              New request
-            </a>
-          </div>
-        )}
-
-        {/* ── Table ── */}
-        {requests.length > 0 && (
-        <table className="tbl">
-          <thead>
-            <tr>
-              <th style={{ width: 28 }}><input type="checkbox" /></th>
-              <th>Request</th><th>Asset</th><th>Requester</th>
-              <th>Status</th><th className="num">Amount</th><th>Deadline</th>
-              <th style={{ width: 36 }} />
-            </tr>
-          </thead>
-          <tbody>
-            {paginated.length === 0 && (
-              <tr><td colSpan={8} className="muted small" style={{ textAlign: 'center', padding: 32 }}>
-                {activeFilterCount > 0 ? 'No requests match the active filters.' : 'No requests match this tab.'}
-              </td></tr>
-            )}
-            {paginated.map(r => {
-              const asset = assetMap[r.asset];
-              const isCompleted = r.status === 'COMPLETED';
-              const isExcluded = r.excluded || asset?.excluded;
-              return (
-                <tr
-                  key={r.id}
-                  style={{ cursor: 'pointer', opacity: isExcluded ? 0.75 : 1 }}
-                  onClick={() => router.push(`/requests/${r.id}`)}
-                >
-                  <td onClick={e => e.stopPropagation()}><input type="checkbox" /></td>
-                  <td>
-                    <div className="row" style={{ gap: 8 }}>
-                      {r.priority === 'high' && <span style={{ color: 'var(--bad)' }} title="High priority">{I.flag}</span>}
-                      <div>
-                        <div className="row" style={{ gap: 6, alignItems: 'center' }}>
-                          <span style={{ fontWeight: 500 }}>{r.title}</span>
-                          {isExcluded && <span style={{ display: 'inline-flex', alignItems: 'center', padding: '1px 6px', borderRadius: 999, background: 'rgba(239,68,68,0.08)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.2)', fontSize: 10, fontWeight: 600, flexShrink: 0 }}>Excluded</span>}
-                        </div>
-                        <div className="id">{r.id}{r.attachments.length > 0 && <> · {r.attachments.length} file{r.attachments.length !== 1 ? 's' : ''}</>}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td><span className="chip">{I.truck}{asset?.name.split(' — ')[0] ?? r.asset}</span></td>
-                  <td>
-                    <div className="row" style={{ gap: 8 }}>
-                      <Avatar name={r.requester} size={22} />
-                      <span className="small">{r.requester}</span>
-                    </div>
-                  </td>
-                  <td><Pill status={r.status} /></td>
-                  <td className="num">{r.currency} {r.amount.toLocaleString()}</td>
-                  <td className="muted small">{r.deadline}</td>
-                  <td onClick={e => e.stopPropagation()}>
-                    <RowMenu items={[
-                      { label: 'Amend request', disabled: isCompleted, onClick: () => setAmending(r) },
-                      { label: 'Delete request', danger: true, onClick: () => {
-                        if (!confirm(`Delete "${r.title}"? This cannot be undone.`)) return;
-                        startTransition(() => deleteRequest(r.id));
-                      }},
-                    ]} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        )}
-
-        {/* ── Pagination footer ── */}
-        {requests.length > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderTop: '1px solid var(--line)', flexWrap: 'wrap' }}>
-          <span className="muted small" style={{ minWidth: 120 }}>
-            {fullyFiltered.length === 0 ? 'No results' : `${startIdx}–${endIdx} of ${fullyFiltered.length}`}
-          </span>
-          <div className="spacer" />
-
-          {/* Page buttons */}
-          <div style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
-            <button className="btn ghost" style={{ padding: '4px 8px', minWidth: 32 }} disabled={page === 1} onClick={() => setPage(p => p - 1)}>
-              {I.arrowDn /* reuse, rotated via CSS isn't easy, use text */}
-              {'‹'}
-            </button>
-            {pages.map((p, i) =>
-              p === '…' ? (
-                <span key={`e${i}`} style={{ padding: '4px 6px', color: 'var(--ink-3)', fontSize: 13 }}>…</span>
-              ) : (
-                <button key={p} className="btn ghost" onClick={() => setPage(p as number)}
-                  style={{ padding: '4px 8px', minWidth: 32, fontWeight: p === page ? 700 : 400, background: p === page ? 'var(--brand-soft)' : undefined, color: p === page ? 'var(--brand)' : undefined, border: p === page ? '1px solid rgba(99,102,241,0.3)' : '1px solid transparent' }}>
-                  {p}
-                </button>
-              )
-            )}
-            <button className="btn ghost" style={{ padding: '4px 8px', minWidth: 32 }} disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>
-              {'›'}
-            </button>
-          </div>
-
-          {/* Page size */}
-          <select value={pageSize} onChange={e => setPageSize(Number(e.target.value))}
-            style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--line-strong)', background: 'rgba(255,255,255,0.85)', fontSize: 12.5, fontFamily: 'inherit', color: 'var(--ink-1)', outline: 'none' }}>
-            {PAGE_SIZES.map(s => <option key={s} value={s}>{s} per page</option>)}
-          </select>
-        </div>
-        )}
       </div>
+
+      {/* Floating drawer above the list: the table never reflows. Stays mounted so it can slide out. */}
+      <aside
+        className={'drawer' + (preview ? ' open' : '')}
+        aria-label={shown ? `Preview of ${shown.id}` : 'Preview'}
+        aria-hidden={!preview}
+        inert={!preview}
+      >
+        {shown && (
+          <Preview
+            key={shown.id}
+            r={shown}
+            asset={assetMap[shown.asset]}
+            meta={meta[shown.id]}
+            onClose={() => setPreviewId(null)}
+            onDone={(text) => { setMsg(text); router.refresh(); }}
+          />
+        )}
+      </aside>
+
+      {msg && <div className="toast" role="status">{msg}</div>}
     </>
+  );
+}
+
+function Preview({ r, asset, meta, onClose, onDone }: { r: Request; asset?: Asset; meta?: RowMeta; onClose: () => void; onDone: (msg: string) => void }) {
+  const [note, setNote] = useState('');
+  const [ref, setRef] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const panel = useRef<HTMLDivElement>(null);
+  const first = r.requester.split(' ')[0];
+
+  function run(fn: () => Promise<{ ok: boolean; error?: string }>, done: string) {
+    setErr(null);
+    start(async () => {
+      const res = await fn();
+      if (!res.ok) setErr(res.error ?? 'Something went wrong');
+      else onDone(done);
+    });
+  }
+
+  const outstanding = Math.max(0, r.amount - (meta?.got ?? 0));
+
+  return (
+    <div ref={panel} style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
+      <div style={{ padding: '18px 22px 16px', display: 'flex', flexDirection: 'column', gap: 10, borderBottom: '1px solid var(--line-2)' }}>
+        <div className="row" style={{ gap: 8 }}>
+          <span className="mono muted" style={{ fontSize: 12.5 }}>{r.id}</span>
+          <Pill status={r.status} />
+          <span className="spacer" />
+          <Link href={`/requests/${r.id}`} className="btn sm ghost">Open{I.ext}</Link>
+          <button type="button" className="btn sm ghost icon" aria-label="Close preview" onClick={onClose}>{I.x}</button>
+        </div>
+        <h2 style={{ margin: 0, fontSize: 19, fontWeight: 600, letterSpacing: '-0.015em', lineHeight: 1.3 }}>{r.title}</h2>
+        <div className="num" style={{ fontSize: 28, fontWeight: 600, letterSpacing: '-0.025em' }}>{r.currency} {r.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+      </div>
+
+      <div style={{ padding: '16px 22px', display: 'grid', gridTemplateColumns: '108px minmax(0, 1fr)', gap: '12px 14px', borderBottom: '1px solid var(--line-2)', alignItems: 'baseline' }}>
+        <span className="dt">Requested by</span>
+        <span className="dd row" style={{ gap: 8 }}><Avatar name={r.requester} size={22} />{r.requester}</span>
+        <span className="dt">Asset</span><span className="dd">{asset?.name ?? r.asset}</span>
+        <span className="dt">Pay to</span><span className="dd">{r.payee}</span>
+        <span className="dt">Method</span><span className="dd"><PaymentDetails d={r.payeeDetails} /></span>
+        <span className="dt">Due</span><span className={'dd' + (meta?.late ? ' late' : '')}>{meta?.due ?? r.deadline}{meta?.rel ? ` · ${meta.rel}` : ''}</span>
+        {r.attachments.length > 0 && <><span className="dt">Files</span><span className="dd">{r.attachments.length} attached</span></>}
+        {r.purpose && <><span className="dt">Why</span><span className="dd" style={{ lineHeight: 1.5, color: 'var(--ink-soft)' }}>{r.purpose}</span></>}
+      </div>
+
+      {meta?.dup && (
+        <div style={{ padding: '14px 22px 0' }}>
+          <div className="callout warn">{I.alert}<span>This looks like <Link href={`/requests/${meta.dup}`} style={{ fontWeight: 500 }}>{meta.dup}</Link>: same asset, similar payee, amount or title. Check it isn't paid twice.</span></div>
+        </div>
+      )}
+
+      <div style={{ flex: 1 }} />
+
+      <div style={{ padding: '16px 22px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {err && <div className="callout bad">{err}</div>}
+        {(r.status === 'SUBMITTED' || r.status === 'UNDER_REVIEW') && (
+          <>
+            <label htmlFor="pv-note" className="dt">Note to {first} (optional)</label>
+            <textarea id="pv-note" rows={2} className="input-base" placeholder="Sent with your decision" value={note} onChange={e => setNote(e.target.value)} style={{ resize: 'none' }} />
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="btn danger" style={{ flex: 1 }} disabled={pending} onClick={() => run(() => denyRequest(r.id, note), `Denied ${r.id}`)}>Deny</button>
+              <button type="button" className="btn primary" style={{ flex: 2 }} disabled={pending} onClick={() => run(() => advanceStatus(r.id, r.status, { note }), `Approved ${r.id}`)}>{I.check}Approve</button>
+            </div>
+          </>
+        )}
+        {r.status === 'APPROVED' && (
+          <>
+            <label htmlFor="pv-ref" className="dt">Transaction ID or reference (optional)</label>
+            <input id="pv-ref" className="input-base mono" placeholder="e.g. MoMo transaction ID" value={ref} onChange={e => setRef(e.target.value)} />
+            <button type="button" className="btn primary" disabled={pending} onClick={() => run(() => advanceStatus(r.id, r.status, { paidRef: ref }), `Marked ${r.id} paid`)}>{I.check}Mark as paid</button>
+          </>
+        )}
+        {r.status === 'PAID' && (
+          <>
+            <p className="muted num" style={{ margin: 0, fontSize: 13 }}>{meta?.got ? `${r.currency} ${outstanding.toLocaleString()} still to account for.` : `No receipts yet from ${first}.`}</p>
+            <button type="button" className="btn primary" disabled={pending} onClick={() => run(() => sendReminder(r.id), `Reminded ${first}`)}>{I.send}Remind {first}</button>
+          </>
+        )}
+        {r.status === 'RECEIPTS_SUBMITTED' && (
+          <button type="button" className="btn primary" disabled={pending} onClick={() => run(() => advanceStatus(r.id, r.status), `Completed ${r.id}`)}>{I.check}Mark complete</button>
+        )}
+        <div className="muted" style={{ fontSize: 12, display: 'flex', gap: 10 }}>
+          <span className="row" style={{ gap: 5 }}><span className="kbd">J</span><span className="kbd">K</span>next / previous</span>
+          <span className="row" style={{ gap: 5 }}><span className="kbd">↵</span>open</span>
+        </div>
+      </div>
+    </div>
   );
 }

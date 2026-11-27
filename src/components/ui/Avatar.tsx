@@ -4,17 +4,20 @@ interface AvatarProps {
   hue?: number;
 }
 
+/** Initials on a soft tint of the person's hue. Text is dark enough to pass 4.5:1. */
 export function Avatar({ name, size = 28, hue }: AvatarProps) {
-  const initials = name.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase();
-  const h = hue ?? (name.charCodeAt(0) * 37) % 360;
+  const initials = name.trim().split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() || '?';
+  const h = hue ?? ([...name].reduce((s, c) => s + c.charCodeAt(0), 0) * 37) % 360;
   return (
     <div
       className="avatar"
+      aria-hidden="true"
       style={{
         width: size,
         height: size,
-        fontSize: size * 0.4,
-        background: `linear-gradient(135deg, oklch(0.78 0.06 ${h}), oklch(0.55 0.10 ${h}))`,
+        fontSize: Math.max(10, Math.round(size * 0.38)),
+        background: `oklch(0.94 0.035 ${h})`,
+        color: `oklch(0.42 0.11 ${h})`,
       }}
     >
       {initials}

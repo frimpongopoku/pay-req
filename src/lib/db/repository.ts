@@ -1,4 +1,4 @@
-import type { Asset, Request, RequestFilters, ActivityItem, User, Organisation, Invite } from './types';
+import type { Asset, Request, RequestFilters, ActivityItem, User, Organisation, Invite, RequestEvent } from './types';
 
 /**
  * Storage-agnostic data access interface.
@@ -42,6 +42,12 @@ export interface IRepository {
   listActivity(orgId: string, limit?: number): Promise<ActivityItem[]>;
   /** Timestamp is set automatically by the implementation. */
   addActivity(orgId: string, item: Omit<ActivityItem, 'id' | 'ts' | 'orgId'>): Promise<void>;
+
+  // ── Request events (timeline, comments, reminders) ───────────────────────
+  listRequestEvents(requestId: string): Promise<RequestEvent[]>;
+  /** Newest first, across many requests — used for the employee Updates feed. */
+  listEventsForRequests(requestIds: string[], limit?: number): Promise<RequestEvent[]>;
+  addRequestEvent(data: Omit<RequestEvent, 'id' | 'ts'>): Promise<RequestEvent>;
 
   // ── Invites ───────────────────────────────────────────────────────────────
   listInvites(orgId: string): Promise<Invite[]>;

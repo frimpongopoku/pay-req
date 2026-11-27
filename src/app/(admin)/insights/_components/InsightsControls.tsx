@@ -113,7 +113,7 @@ export function InsightsControls({ requests, assets, currency, from, to, selecte
       .bar-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
       .bar-row .name { width: 160px; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .bar-row .track { flex: 1; height: 8px; background: #f1f5f9; border-radius: 4px; overflow: hidden; }
-      .bar-row .fill { height: 100%; background: linear-gradient(90deg, #6366f1, #8b5cf6); border-radius: 4px; }
+      .bar-row .fill { height: 100%; background: #0E7A5A; border-radius: 4px; }
       .bar-row .amt { width: 100px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: #334155; }
       table { width: 100%; border-collapse: collapse; margin-top: 24px; }
       th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
@@ -173,7 +173,7 @@ export function InsightsControls({ requests, assets, currency, from, to, selecte
       <div ref={assetRef} style={{ position: 'relative' }}>
         <button
           className={'btn ghost' + (localAssets.length > 0 ? ' active' : '')}
-          style={localAssets.length > 0 ? { background: 'rgba(99,102,241,0.08)', borderColor: 'rgba(99,102,241,0.3)', color: 'var(--brand)' } : {}}
+          style={localAssets.length > 0 ? { background: 'var(--surface-3)', borderColor: '#D6D4CD', color: 'var(--ink)' } : {}}
           onClick={() => setAssetOpen(v => !v)}
         >
           {I.truck}{assetLabel}

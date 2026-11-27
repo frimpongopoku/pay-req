@@ -182,3 +182,26 @@ export async function testWebhook(webhookUrl: string): Promise<{ ok: boolean; er
     return { ok: false, error: String(e) };
   }
 }
+
+/**
+ * Post a short plain message (comments, reminders) to the org's Slack webhook.
+ * Uses the same on/off switch as status changes, so turning Slack updates off silences these too.
+ */
+export async function postText(orgId: string, text: string, requestId?: string): Promise<void> {
+  try {
+    const org = await getDb().getOrg(orgId);
+    if (!org?.slackWebhook) return;
+    const events = org.slackEvents ?? { new_request: true, status_change: true, receipt_submission: true };
+    if (!events.status_change) return;
+    const appUrl = (process.env.NEXT_PUBLIC_APP_URL ?? '').replace(/\/$/, '');
+    const link = appUrl && requestId ? ` <${appUrl}/requests/${requestId}|Open ${requestId}>` : '';
+    await fetch(org.slackWebhook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: `${text}${link}`, unfurl_links: false, unfurl_media: false }),
+      cache: 'no-store',
+    });
+  } catch (err) {
+    console.error('[slack] postText failed:', err);
+  }
+}

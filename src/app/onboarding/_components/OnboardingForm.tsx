@@ -28,7 +28,7 @@ export function OnboardingForm({ userName }: { userName: string }) {
           {/* Step header */}
           <div style={{ textAlign: 'center', marginBottom: 28 }}>
             <div className="brand-mark" style={{ margin: '0 auto 14px' }} />
-            <div className="muted small" style={{ marginBottom: 6 }}>Welcome, {userName.split(' ')[0]} 👋</div>
+            <div className="muted small" style={{ marginBottom: 6 }}>Welcome, {userName.split(' ')[0]}</div>
             <h1 className="h1" style={{ marginBottom: 8 }}>Set up your organisation</h1>
             <div className="muted small">You'll be the admin. You can invite your team afterwards.</div>
           </div>

@@ -4,10 +4,11 @@ import {
   Link, Copy, Flag, FileText, Camera, ChevronRight, ArrowLeft, Home, User,
   DollarSign, Upload, MessageSquare, Sparkles, History, Hash,
   Car, Building2, Laptop, Cog, Package,
+  Send, Clock, AlertTriangle, ChevronDown, ChevronUp, ArrowUpRight, LogOut, Paperclip, Receipt, Layers,
 } from 'lucide-react';
 
 const P = { size: 16, strokeWidth: 1.75, className: 'ic' } as const;
-const MP = { size: 20, strokeWidth: 2 } as const;
+const MP = { size: 20, strokeWidth: 1.75 } as const;
 
 export const I = {
   inbox:    <Inbox    {...P} />,
@@ -37,6 +38,20 @@ export const I = {
   device:   <Laptop   {...P} />,
   machine:  <Cog      {...P} />,
   package:  <Package  {...P} />,
+  home:     <Home     {...P} />,
+  send:     <Send     {...P} />,
+  clock:    <Clock    {...P} />,
+  alert:    <AlertTriangle {...P} />,
+  chevDn:   <ChevronDown {...P} />,
+  chevUp:   <ChevronUp   {...P} />,
+  chevR:    <ChevronRight {...P} />,
+  ext:      <ArrowUpRight {...P} />,
+  logout:   <LogOut   {...P} />,
+  clip:     <Paperclip {...P} />,
+  receipt:  <Receipt  {...P} />,
+  msg:      <MessageSquare {...P} />,
+  layers:   <Layers   {...P} />,
+  cam:      <Camera   {...P} />,
 };
 
 export const MI = {
@@ -60,4 +75,9 @@ export const MI = {
   check:   <Check         {...MP} />,
   spark:   <Sparkles      {...MP} />,
   history: <History       {...MP} />,
+  x:       <X             {...MP} />,
+  receipt: <Receipt       {...MP} />,
+  clock:   <Clock         {...MP} />,
+  send:    <Send          {...MP} />,
+  list:    <Layers        {...MP} />,
 };

@@ -14,15 +14,15 @@ const ASSET_TYPES: {
   color: string;
   fields: { key: string; label: string; placeholder: string; textarea?: boolean }[];
 }[] = [
-  { value: 'car', label: 'Car', icon: <Car size={18} strokeWidth={1.75} />, color: '#6366f1',
+  { value: 'car', label: 'Car', icon: <Car size={18} strokeWidth={1.75} />, color: '#3E414A',
     fields: [{ key: 'carNumber', label: 'License Plate', placeholder: 'e.g. GR-1234-20' }, { key: 'driverName', label: 'Driver Name', placeholder: 'e.g. Kwame Asante' }, { key: 'notes', label: 'Notes', placeholder: '', textarea: true }] },
-  { value: 'building', label: 'Building', icon: <Building2 size={18} strokeWidth={1.75} />, color: '#0ea5e9',
+  { value: 'building', label: 'Building', icon: <Building2 size={18} strokeWidth={1.75} />, color: '#3E414A',
     fields: [{ key: 'address', label: 'Address', placeholder: 'e.g. 12 Ring Road, Accra' }, { key: 'floorUnit', label: 'Floor / Unit', placeholder: 'e.g. Floor 3' }, { key: 'notes', label: 'Notes', placeholder: '', textarea: true }] },
-  { value: 'device', label: 'Device', icon: <Laptop size={18} strokeWidth={1.75} />, color: '#8b5cf6',
+  { value: 'device', label: 'Device', icon: <Laptop size={18} strokeWidth={1.75} />, color: '#3E414A',
     fields: [{ key: 'serialNumber', label: 'Serial Number', placeholder: 'e.g. SN-A3F9201' }, { key: 'model', label: 'Model', placeholder: 'e.g. Dell XPS 15' }, { key: 'notes', label: 'Notes', placeholder: '', textarea: true }] },
-  { value: 'machine', label: 'Machine', icon: <Cog size={18} strokeWidth={1.75} />, color: '#f59e0b',
+  { value: 'machine', label: 'Machine', icon: <Cog size={18} strokeWidth={1.75} />, color: '#3E414A',
     fields: [{ key: 'serialNumber', label: 'Serial Number', placeholder: 'e.g. MCH-00423' }, { key: 'operator', label: 'Operator', placeholder: 'e.g. Ama Boateng' }, { key: 'notes', label: 'Notes', placeholder: '', textarea: true }] },
-  { value: 'other', label: 'Other', icon: <Package size={18} strokeWidth={1.75} />, color: '#64748b',
+  { value: 'other', label: 'Other', icon: <Package size={18} strokeWidth={1.75} />, color: '#3E414A',
     fields: [{ key: 'description', label: 'Description', placeholder: '', textarea: true }] },
 ];
 
@@ -60,7 +60,7 @@ export function EditAssetModal({ asset, managers, onClose }: Props) {
       <div className="modal-panel asset-modal" onClick={e => e.stopPropagation()}>
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-          <div style={{ width: 36, height: 36, borderRadius: 10, background: `linear-gradient(135deg, ${typeConfig.color}22, ${typeConfig.color}44)`, border: `1px solid ${typeConfig.color}33`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: typeConfig.color, flexShrink: 0 }}>
+          <div style={{ width: 36, height: 36, borderRadius: 10, background: "var(--surface-3)", border: `1px solid ${typeConfig.color}33`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: typeConfig.color, flexShrink: 0 }}>
             {typeConfig.icon}
           </div>
           <div>
@@ -133,7 +133,7 @@ export function EditAssetModal({ asset, managers, onClose }: Props) {
             <label>Tags</label>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '7px 10px', borderRadius: 9, border: '1px solid var(--line-strong)', background: 'rgba(255,255,255,0.85)', cursor: 'text', minHeight: 40 }} onClick={() => tagRef.current?.focus()}>
               {tags.map(t => (
-                <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px 2px 9px', borderRadius: 999, background: 'var(--brand-soft)', color: 'var(--brand)', border: '1px solid rgba(99,102,241,0.2)', fontSize: 11.5, fontWeight: 500, flexShrink: 0 }}>
+                <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px 2px 9px', borderRadius: 999, background: 'var(--brand-soft)', color: 'var(--brand)', border: '1px solid var(--line-1)', fontSize: 11.5, fontWeight: 500, flexShrink: 0 }}>
                   {t}
                   <button type="button" onClick={e => { e.stopPropagation(); setTags(prev => prev.filter(x => x !== t)); }} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center', color: 'var(--brand)', opacity: 0.6, lineHeight: 1 }}><X size={11} strokeWidth={2.5} /></button>
                 </span>
